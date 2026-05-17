@@ -6,6 +6,7 @@ import '../../database/models/payment_model.dart';
 import '../../database/models/order_model.dart';
 import '../../database/models/database_helper.dart';
 import '../../services/midtrans_service.dart';
+import '../../utils/currency_format.dart';
 
 class PaymentScreen extends StatefulWidget {
   final Order order;
@@ -261,16 +262,10 @@ class _PaymentScreenState extends State<PaymentScreen> {
     }
 
     try {
-      // Create updated order with payment information
-      final updatedOrder = Order(
-        id: widget.order.id,
-        customerName: widget.order.customerName,
-        orderDate: widget.order.orderDate,
-        totalAmount: widget.order.totalAmount,
-        items: widget.order.items,
-        status: widget.order.status,
-        userId: widget.order.userId,
+      // Create updated order with payment information (using copyWith to preserve all fields)
+      final updatedOrder = widget.order.copyWith(
         isPaid: true,
+        paidAmount: widget.order.totalAmount,
         paymentMethod: _selectedMethod == PaymentMethod.cash ? 'cash' : 'qris',
         qrisUrl: _qrisUrl,
         qrisId: _qrisId,
@@ -349,7 +344,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                       children: [
                         Text('Total:', style: TextStyle(fontSize: 16)),
                         Text(
-                          'Rp${widget.order.totalAmount.toStringAsFixed(0)}',
+                          '${formatRp(widget.order.totalAmount)}',
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,

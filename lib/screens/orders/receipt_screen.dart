@@ -1,17 +1,22 @@
 import 'package:flutter/material.dart';
 import '../../database/models/order_model.dart';
+import '../../database/models/transaction_model.dart';
+import '../../transactions/transaction_repository.dart';
 import '../../services/printer_service.dart';
+import '../../utils/currency_format.dart';
 
 class ReceiptScreen extends StatefulWidget {
   final Order order;
   final bool isPaid;
   final String paymentMethod;
+  final int paidAmount;
 
   const ReceiptScreen({
     Key? key,
     required this.order,
     this.isPaid = false,
     this.paymentMethod = 'cash',
+    this.paidAmount = 0,
   }) : super(key: key);
 
   @override
@@ -20,6 +25,31 @@ class ReceiptScreen extends StatefulWidget {
 
 class _ReceiptScreenState extends State<ReceiptScreen> {
   bool _isPrinting = false;
+  int _maxDuration = 0;
+  final TransactionRepository _transRepo = TransactionRepository();
+
+  @override
+  void initState() {
+    super.initState();
+    _calculateDuration();
+  }
+
+  Future<void> _calculateDuration() async {
+    int maxDays = 0;
+    for (var item in widget.order.items) {
+      final trans = await _transRepo.getTransaction(item.itemId);
+      if (trans != null && trans.durationDays != null) {
+        if (trans.durationDays! > maxDays) {
+          maxDays = trans.durationDays!;
+        }
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _maxDuration = maxDays;
+      });
+    }
+  }
 
   Future<void> _printReceipt() async {
     setState(() {
@@ -88,6 +118,16 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     final formattedDate =
         '${orderDate.day}/${orderDate.month}/${orderDate.year} ${orderDate.hour.toString().padLeft(2, '0')}:${orderDate.minute.toString().padLeft(2, '0')}';
 
+    DateTime? pickupDate;
+    String? formattedPickup;
+    if (_maxDuration > 0) {
+      pickupDate = orderDate.add(Duration(days: _maxDuration));
+      formattedPickup = '${pickupDate.day}/${pickupDate.month}/${pickupDate.year} ${pickupDate.hour.toString().padLeft(2, '0')}:${pickupDate.minute.toString().padLeft(2, '0')}';
+    }
+
+    final int sisaTagihan = widget.order.totalAmount - widget.paidAmount;
+    final bool isLunas = widget.isPaid || widget.paidAmount >= widget.order.totalAmount;
+
     return WillPopScope(
       onWillPop: () async => false,
       child: Scaffold(
@@ -129,8 +169,10 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                         ),
                       ),
                       const Divider(height: 24),
-                      _buildReceiptRow('No. Pesanan:', widget.order.id.toString()),
-                      _buildReceiptRow('Tanggal:', formattedDate),
+                       _buildReceiptRow('No. Pesanan:', widget.order.id.toString()),
+                      _buildReceiptRow('Tgl Pesan:', formattedDate),
+                      if (formattedPickup != null)
+                        _buildReceiptRow('Tgl Ambil:', formattedPickup, valueColor: Colors.blue.shade800, isBold: true),
                       _buildReceiptRow('Customer:', widget.order.customerName),
                       const SizedBox(height: 12),
                       Align(
@@ -159,7 +201,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                                 ),
                               ),
                               Text(
-                                'Rp${item.price}',
+                                '${formatRp(item.price)}',
                                 style: const TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w500,
@@ -181,7 +223,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                             ),
                           ),
                           Text(
-                            'Rp${widget.order.totalAmount}',
+                            '${formatRp(widget.order.totalAmount)}',
                             style: const TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.bold,
@@ -191,7 +233,9 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      if (widget.isPaid) ...[
+                      
+                      // Payment Status Section
+                      if (isLunas) ...[
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
@@ -211,22 +255,89 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                         const SizedBox(height: 8),
                         Container(
                           padding: const EdgeInsets.all(8),
+                          width: double.infinity,
                           decoration: BoxDecoration(
                             color: Colors.green[50],
                             border: Border.all(color: Colors.green[300]!),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Row(
+                          child: Text(
+                            'LUNAS',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 16,
+                              color: Colors.green[700],
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ] else if (widget.paidAmount > 0) ...[
+                        // Dibayar sebagian
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Telah Dibayar:', style: TextStyle(fontSize: 12)),
+                            Text('${formatRp(widget.paidAmount)}', style: const TextStyle(fontSize: 12)),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: Colors.orange[50],
+                            border: Border.all(color: Colors.orange[300]!),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Column(
                             children: [
-                              Icon(Icons.check_circle,
-                                  color: Colors.green[700], size: 18),
-                              const SizedBox(width: 8),
-                              const Text(
-                                'Pembayaran Berhasil',
+                              Text(
+                                'BELUM LUNAS',
                                 style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.green,
-                                  fontWeight: FontWeight.w500,
+                                  fontSize: 14,
+                                  color: Colors.orange[800],
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Sisa Tagihan: ${formatRp(sisaTagihan)}',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  color: Colors.red[700],
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else ...[
+                        // Belum bayar sama sekali
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: Colors.red[50],
+                            border: Border.all(color: Colors.red[300]!),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Column(
+                            children: [
+                              Text(
+                                'BELUM BAYAR',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  color: Colors.red[800],
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Tagihan: ${formatRp(sisaTagihan)}',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  color: Colors.red[700],
+                                  fontWeight: FontWeight.bold,
                                 ),
                               ),
                             ],
@@ -292,7 +403,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     );
   }
 
-  Widget _buildReceiptRow(String label, String value) {
+  Widget _buildReceiptRow(String label, String value, {Color? valueColor, bool isBold = false}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Row(
@@ -307,9 +418,10 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
           ),
           Text(
             value,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
-              fontWeight: FontWeight.w500,
+              fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+              color: valueColor ?? Colors.black87,
             ),
           ),
         ],

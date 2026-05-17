@@ -1,6 +1,7 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import '../../transactions/transaction_repository.dart';
 import '../../database/models/transaction_model.dart';
+import '../../utils/currency_format.dart';
 
 class TambahItemScreen extends StatefulWidget {
   @override
@@ -22,6 +23,20 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
   void initState() {
     super.initState();
     _loadItems();
+    _namaController.addListener(_autoDetectMachineType);
+  }
+
+  void _autoDetectMachineType() {
+    final name = _namaController.text.toLowerCase();
+    if (name.contains('kering') || name.contains('pengering') || name.contains('dryer') || name.contains('jemur')) {
+      if (_machineType != 'pengering') {
+        setState(() { _machineType = 'pengering'; _machineId = 2; });
+      }
+    } else if (name.contains('cuci') || name.contains('wash') || name.contains('basah')) {
+      if (_machineType != 'cuci') {
+        setState(() { _machineType = 'cuci'; _machineId = 1; });
+      }
+    }
   }
 
   @override
@@ -89,6 +104,8 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
       _stockController.clear();
       setState(() {
         _isUnlimitedStock = false;
+        _machineType = null;
+        _machineId = null;
       });
       _loadItems();
       
@@ -307,7 +324,7 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
                         subtitle: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Harga: Rp${item.harga}'),
+                            Text('Harga: ${formatRp(item.harga)}'),
                             Text(
                               'Stok: ${item.isUnlimitedStock ? "Unlimited" : (item.stock ?? 0)}',
                               style: TextStyle(

@@ -118,16 +118,11 @@ class _CuciContentState extends State<CuciContent> {
 
       final List<Order> washingOrders = orders.where((order) {
         final items = order.items;
-        // Logic untuk filter pesanan yang hanya setrika (jika Anda memiliki item spesifik untuk setrika)
-        // final hasIroningOnly = items.every((item) => (item.note ?? '').toLowerCase().contains('kg'));
-        // if (hasIroningOnly) return false;
-
-        // Cek jika pesanan memiliki item cuci (itemId == 1) dan belum Selesai
-        // Anda mungkin perlu menyesuaikan itemId 1 ini dengan data Anda
-        // Exclude completed orders and orders already assigned to a machine
-        return items.any((item) => item.itemId == 1) &&
-            order.status.toLowerCase() != 'completed' &&
-            (order.assignedMachineId == null);
+        // Cek jika pesanan memiliki item dengan tipe mesin 'cuci' dan belum Selesai
+        // TIDAK pakai filter assignedMachineId karena field ini bisa diset oleh pengering
+        // Visibilitas ditentukan oleh remainingQty di bawah
+        return items.any((item) => item.machineType == 'cuci') &&
+            order.status.toLowerCase() != 'completed';
       }).toList();
 
       washingOrders.sort((a, b) {
@@ -141,18 +136,23 @@ class _CuciContentState extends State<CuciContent> {
       final List<Map<String, dynamic>> expanded = [];
       final db = await _db.database; // Get database instance
       for (final order in washingOrders) {
-        final washingItems = order.items.where((it) => it.itemId == 1).toList();
+        final washingItems = order.items.where((it) => it.machineType == 'cuci').toList();
 
         if (washingItems.isEmpty) {
-          // Kasus fallback jika ada order cuci tanpa itemId 1
+          // Kasus fallback jika ada order cuci tanpa machineType 'cuci'
           expanded.add({'order': order, 'key': "${order.id}_0"});
         } else {
           // Hitung total qty dan yang sudah di-run
           int totalQty = washingItems.fold<int>(0, (s, it) => s + it.quantity);
+          print('DEBUG CUCI: totalQty=$totalQty, itemNames=${washingItems.map((e) => e.itemName).toList()}');
 
-          // Cek berapa banyak yang sudah di-run dari machine_usage_history
           final usageResult = await db.rawQuery(
-            'SELECT COUNT(*) as cnt FROM machine_usage_history WHERE order_id = ?',
+            '''
+            SELECT COUNT(*) as cnt 
+            FROM machine_usage_history muh 
+            LEFT JOIN machines m ON muh.machine_id = m.id
+            WHERE muh.order_id = ? AND muh.status = 'Success' AND (m.machine_type = 'cuci' OR muh.machine_name LIKE '%cuci%' OR muh.machine_name LIKE '%wash%')
+            ''',
             [order.id],
           );
           int usedQty = usageResult.isNotEmpty
@@ -277,7 +277,7 @@ class _CuciContentState extends State<CuciContent> {
             widget.items,
             (index) => MachineModel(
               id: index + 1,
-              name: 'Mesin 0${index + 1}',
+              name: 'Cuci 0${index + 1}',
               url: '',
               key: '',
               createdAt: DateTime.now(),
@@ -491,6 +491,25 @@ class _CuciContentState extends State<CuciContent> {
   ) async {
     final Order order = item['order'];
 
+    // Check bypass mode: skip all dialogs and delays
+    final prefs = await SharedPreferences.getInstance();
+    final bypassMode = prefs.getBool('bypass_mode') ?? false;
+
+    if (bypassMode) {
+      if (!mounted) return;
+      Navigator.of(context).pop(); // Close bottom sheet
+
+      final machine = _machines.firstWhere(
+        (m) => (m.id ?? 0) == machineId,
+        orElse: () => MachineModel(
+          id: machineId, name: machineName, url: '', key: '', createdAt: DateTime.now(),
+        ),
+      );
+
+      await _handleSuccessfulStart(order, machineId, machine, simulated: true);
+      return;
+    }
+
     // Check if machine is currently running
     final service = MachineStatusService.instance;
     final states = service.states;
@@ -606,7 +625,7 @@ class _CuciContentState extends State<CuciContent> {
       // Fallback jika mesin tidak ditemukan (misal menggunakan mock data)
       orElse: () => MachineModel(
         id: machineNumber,
-        name: 'Mesin $machineNumber',
+        name: 'Cuci $machineNumber',
         url: '',
         key: '',
         createdAt: DateTime.now(),
@@ -619,19 +638,6 @@ class _CuciContentState extends State<CuciContent> {
 
     if (bypassMode) {
       // Bypass mode: skip URL call, directly handle as successful
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Mode Bypass: Mesin ${machine.name} diaktifkan (tanpa koneksi)',
-          ),
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: Colors.orange,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
-          margin: const EdgeInsets.all(16),
-        ),
-      );
       await _handleSuccessfulStart(
         order,
         machine.id!,
@@ -640,15 +646,6 @@ class _CuciContentState extends State<CuciContent> {
       );
       return;
     }
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Menghubungkan ke Mesin ${machine.name}...'),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        margin: const EdgeInsets.all(16),
-      ),
-    );
 
     // Cek apakah mesin memiliki URL untuk dipanggil (integrasi IoT)
     String endpoint = '';
@@ -700,11 +697,11 @@ class _CuciContentState extends State<CuciContent> {
         );
 
         // Handle partial assignment: if order has multiple washing units, only consume one unit
-        final washingItems = order.items.where((it) => it.itemId == 1).toList();
+        final washingItems = order.items.where((it) => it.machineType == 'cuci').toList();
 
         String machineName;
         final machine = await _db.getMachine(machineId);
-        machineName = machine?.name ?? 'Mesin $machineId';
+        machineName = machine?.name ?? 'Cuci $machineId';
 
         // Do NOT modify original order or order_items: only record machine usage history.
         await _db.recordMachineUsage(
@@ -747,12 +744,17 @@ class _CuciContentState extends State<CuciContent> {
       int usedWashingQty = 0;
       if (dbOrder != null) {
         totalWashingQty = dbOrder.items
-            .where((it) => it.itemId == 1)
+            .where((it) => it.machineType == 'cuci')
             .fold<int>(0, (s, it) => s + it.quantity);
         // Count how many have been recorded in machine_usage_history with status 'Success'
         final db = await _db.database; // Get database instance
         final usageCount = await db.rawQuery(
-          "SELECT COUNT(*) as cnt FROM machine_usage_history WHERE order_id = ? AND status = 'Success'",
+          '''
+          SELECT COUNT(*) as cnt 
+          FROM machine_usage_history muh 
+          LEFT JOIN machines m ON muh.machine_id = m.id
+          WHERE muh.order_id = ? AND muh.status = 'Success' AND (m.machine_type = 'cuci' OR muh.machine_name LIKE '%cuci%' OR muh.machine_name LIKE '%wash%')
+          ''',
           [order.id],
         );
         usedWashingQty = usageCount.isNotEmpty
@@ -766,7 +768,7 @@ class _CuciContentState extends State<CuciContent> {
 
       // Record usage history
       final machineName =
-          (await _db.getMachine(machineId))?.name ?? 'Mesin $machineId';
+          (await _db.getMachine(machineId))?.name ?? 'Cuci $machineId';
 
       if (historyId != null) {
         // Update existing record from 'Sended' to 'Success'
@@ -1143,7 +1145,7 @@ class _CuciContentState extends State<CuciContent> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            order.customerName,
+                            '${order.customerName} (#${order.id})',
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,
@@ -1162,10 +1164,11 @@ class _CuciContentState extends State<CuciContent> {
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                '${order.items.length} Item',
+                                '${order.items.map((e) => "${e.itemName}(${e.machineType ?? 'none'}) x${e.quantity}").join(', ')}',
                                 style: TextStyle(
-                                  color: Colors.grey[500],
-                                  fontSize: 13,
+                                  color: Colors.grey[600],
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                               const SizedBox(width: 12),

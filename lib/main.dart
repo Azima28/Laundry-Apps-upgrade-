@@ -11,11 +11,15 @@ import 'screens/history/history_gosok.dart';
 import 'screens/history/history_mesin_cuci.dart';
 import 'screens/history/history_pengering.dart';
 import 'screens/auth/login_screen.dart';
+import 'screens/customers/customer_screen.dart';
 import 'screens/admin/admin_dashboard.dart';
 import 'screens/settings/settings_screen.dart';
 import 'screens/admin/printer_settings_screen.dart';
 import 'screens/admin/payment_settings_screen.dart';
 import 'screens/admin/laundry_settings_screen.dart';
+import 'screens/admin/hubungi_pelanggan_screen.dart';
+import 'screens/admin/pengeluaran_screen.dart';
+import 'screens/history/global_history_screen.dart';
 import 'screens/auth/check_role.dart';
 import 'screens/machines/mesin_cuci_screen.dart';
 import 'services/machine_status_service.dart';
@@ -24,28 +28,63 @@ import 'screens/machines/mesin_pengering_screen.dart';
 import 'database/models/database_helper.dart';
 import 'transactions/user_repository.dart';
 import 'utils/globals.dart';
+import 'package:flutter_native_splash/flutter_native_splash.dart';
+import 'package:flutter/foundation.dart';
+import 'utils/error_boundary.dart';
 
 void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  WidgetsBinding widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
+  FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
 
-  // Initialize database (do not delete existing data)
-  await DatabaseHelper.instance.database;
-  // Initialize local notifications
-  try {
-    await NotificationService.instance.init();
-  } catch (_) {}
-  // Start global machine status polling service
-  await MachineStatusService.instance.start();
-  // Cleanup any stuck 'Sended' activation records older than 30 mins
-  try {
-    await DatabaseHelper.instance.cleanupStuckUsageRecords();
-  } catch (_) {}
+  // Error boundary protection
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    debugPrint('UNCAUGHT_FLUTTER_ERROR: ${details.exceptionAsString()}');
+  };
 
-  // Check login status
-  final prefs = await SharedPreferences.getInstance();
+  PlatformDispatcher.instance.onError = (Object exception, StackTrace stackTrace) {
+    debugPrint('UNCAUGHT_ASYNC_ERROR: $exception');
+    return true; // prevent crash
+  };
+
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    return CustomErrorScreen(details: details);
+  };
+
+  // 1. Jalankan tugas KRITIS secara paralel (Database & SharedPreferences)
+  // Ini mempercepat startup karena tidak saling menunggu
+  final initResults = await Future.wait([
+    DatabaseHelper.instance.database,
+    SharedPreferences.getInstance(),
+  ]);
+
+  final prefs = initResults[1] as SharedPreferences;
   final userId = prefs.getInt('user_id');
 
+  // 2. Tampilkan UI secepat mungkin
   runApp(MyApp(isLoggedIn: userId != null));
+
+  // 3. Jalankan tugas NON-KRITIS di background SETELAH UI muncul
+  // User tidak akan merasa loading karena ini jalan di belakang layar
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    // Hilangkan splash screen
+    FlutterNativeSplash.remove();
+
+    // Inisialisasi notifikasi
+    try {
+      await NotificationService.instance.init();
+    } catch (_) {}
+
+    // Jalankan service status mesin
+    try {
+      await MachineStatusService.instance.start();
+    } catch (_) {}
+
+    // Cleanup data sampah/stuck (dilakukan terakhir agar tidak mengganggu)
+    try {
+      await DatabaseHelper.instance.cleanupStuckUsageRecords();
+    } catch (_) {}
+  });
 }
 
 class MyApp extends StatelessWidget {
@@ -159,6 +198,10 @@ class MyApp extends StatelessWidget {
         '/laundry_settings': (context) => const LaundrySettingsScreen(),
         '/printer_settings': (context) => PrinterSettingsScreen(),
         '/payment_settings': (context) => PaymentSettingsScreen(),
+        '/customers': (context) => const CustomerScreen(),
+        '/hubungi_pelanggan': (context) => const HubungiPelangganScreen(),
+        '/pengeluaran': (context) => const PengeluaranScreen(),
+        '/global_history': (context) => const GlobalHistoryScreen(),
       },
     );
   }

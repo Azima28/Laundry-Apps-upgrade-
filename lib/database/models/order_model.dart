@@ -5,6 +5,7 @@ class OrderItem {
   final int quantity;
   final int price;
   final String? note;
+  final String? machineType;
 
   OrderItem({
     this.id,
@@ -13,6 +14,7 @@ class OrderItem {
     required this.quantity,
     required this.price,
     this.note,
+    this.machineType,
   });
 
   Map<String, dynamic> toMap() {
@@ -34,6 +36,7 @@ class OrderItem {
       quantity: map['quantity'],
       price: map['price'],
       note: map['note'],
+      machineType: map['machine_type'],
     );
   }
 }
@@ -41,12 +44,14 @@ class OrderItem {
 class Order {
   final int? id;
   final String customerName;
+  final String? customerPhone;
   final DateTime orderDate;
   final int totalAmount;
   final List<OrderItem> items;
   final String status;
   final int userId;
   final bool isPaid;
+  final int paidAmount;
   final String paymentMethod;
   final String? qrisUrl;
   final String? qrisId;
@@ -57,12 +62,14 @@ class Order {
   Order({
     this.id,
     required this.customerName,
+    this.customerPhone,
     required this.orderDate,
     required this.totalAmount,
     required this.items,
     required this.status,
     required this.userId,
     this.isPaid = false,
+    this.paidAmount = 0,
     this.paymentMethod = 'cash',
     this.qrisUrl,
     this.qrisId,
@@ -75,11 +82,13 @@ class Order {
     return {
       'id': id,
       'customer_name': customerName,
+      'customer_phone': customerPhone,
       'order_date': orderDate.toIso8601String(),
       'total_amount': totalAmount,
       'status': status,
       'user_id': userId,
       'is_paid': isPaid ? 1 : 0,
+      'paid_amount': paidAmount,
       'payment_method': paymentMethod,
       'qris_url': qrisUrl,
       'qris_id': qrisId,
@@ -93,11 +102,13 @@ class Order {
     return Order(
       id: map['id'],
       customerName: map['customer_name'],
+      customerPhone: map['customer_phone'],
       orderDate: DateTime.parse(map['order_date']),
       totalAmount: map['total_amount'],
       status: map['status'],
       items: orderItems,
       isPaid: map['is_paid'] == 1,
+      paidAmount: map['paid_amount'] ?? 0,
       userId: map['user_id'],
       paymentMethod: map['payment_method'] ?? 'cash',
       qrisUrl: map['qris_url'],
@@ -113,12 +124,14 @@ class Order {
   Order copyWith({
     int? id,
     String? customerName,
+    String? customerPhone,
     DateTime? orderDate,
     int? totalAmount,
     List<OrderItem>? items,
     String? status,
     int? userId,
     bool? isPaid,
+    int? paidAmount,
     String? paymentMethod,
     String? qrisUrl,
     String? qrisId,
@@ -129,12 +142,14 @@ class Order {
     return Order(
       id: id ?? this.id,
       customerName: customerName ?? this.customerName,
+      customerPhone: customerPhone ?? this.customerPhone,
       orderDate: orderDate ?? this.orderDate,
       totalAmount: totalAmount ?? this.totalAmount,
       items: items ?? this.items,
       status: status ?? this.status,
       userId: userId ?? this.userId,
       isPaid: isPaid ?? this.isPaid,
+      paidAmount: paidAmount ?? this.paidAmount,
       paymentMethod: paymentMethod ?? this.paymentMethod,
       qrisUrl: qrisUrl ?? this.qrisUrl,
       qrisId: qrisId ?? this.qrisId,

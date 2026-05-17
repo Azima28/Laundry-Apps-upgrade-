@@ -3,9 +3,12 @@ import '../../database/models/transaction_model.dart';
 import '../../transactions/transaction_repository.dart';
 import '../../transactions/order_repository.dart';
 import '../../database/models/order_model.dart';
+import '../../database/models/customer_model.dart';
+import '../../database/models/database_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'payment_screen.dart';
 import 'receipt_screen.dart';
+import '../../utils/currency_format.dart';
 
 class PesanGosokPage extends StatefulWidget {
   @override
@@ -19,13 +22,152 @@ class _PesanGosokPageState extends State<PesanGosokPage> {
   Map<int, double> _weights = {};
   Map<int, String> _notes = {};
   bool _isLoading = true;
+  bool _isSubmitting = false;
   final TextEditingController _customerNameController = TextEditingController();
+  final TextEditingController _customerPhoneController = TextEditingController();
   bool _isPaid = false;
+  List<Customer> _allCustomers = [];
+  Customer? _selectedCustomer;
+  final DatabaseHelper _databaseHelper = DatabaseHelper.instance;
 
   @override
   void initState() {
     super.initState();
     _loadItems();
+    _loadCustomers();
+  }
+
+  Future<void> _loadCustomers() async {
+    final data = await _databaseHelper.getAllCustomers();
+    setState(() {
+      _allCustomers = data.map((e) => Customer.fromMap(e)).toList();
+    });
+  }
+
+  void _onCustomerSelected(Customer customer) {
+    setState(() {
+      _selectedCustomer = customer;
+      _customerNameController.text = customer.name;
+      _customerPhoneController.text = customer.phone;
+    });
+  }
+
+  Future<void> _showCustomerPicker() async {
+    final searchController = TextEditingController();
+    List<Customer> filtered = _allCustomers;
+
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => Container(
+          height: MediaQuery.of(context).size.height * 0.7,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Pilih Pelanggan', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  IconButton(
+                    icon: const Icon(Icons.add_circle, color: Colors.blue),
+                    onPressed: () async {
+                      final added = await _quickAddCustomer();
+                      if (added != null) {
+                        await _loadCustomers();
+                        _onCustomerSelected(added);
+                        Navigator.pop(ctx);
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: searchController,
+                decoration: InputDecoration(
+                  hintText: 'Cari nama atau No. WA...',
+                  prefixIcon: const Icon(Icons.search),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onChanged: (val) {
+                  setModalState(() {
+                    filtered = _allCustomers.where((c) => 
+                      c.name.toLowerCase().contains(val.toLowerCase()) || 
+                      c.phone.contains(val)).toList();
+                  });
+                },
+              ),
+              const SizedBox(height: 16),
+              Expanded(
+                child: filtered.isEmpty
+                    ? const Center(child: Text('Pelanggan tidak ditemukan'))
+                    : ListView.builder(
+                        itemCount: filtered.length,
+                        itemBuilder: (context, index) {
+                          final c = filtered[index];
+                          return ListTile(
+                            leading: CircleAvatar(child: Text(c.name[0])),
+                            title: Text(c.name),
+                            subtitle: Text(c.phone),
+                            onTap: () {
+                              _onCustomerSelected(c);
+                              Navigator.pop(ctx);
+                            },
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<Customer?> _quickAddCustomer() async {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Tambah Pelanggan Baru'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nama')),
+            TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Nomor WhatsApp (Opsional)', prefixText: '+62 ', hintText: '812...')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          ElevatedButton(
+            onPressed: () {
+              if (nameCtrl.text.trim().isNotEmpty) Navigator.pop(ctx, true);
+            }, 
+            child: const Text('Tambah')
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      String finalPhone = phoneCtrl.text.trim();
+      if (finalPhone.isNotEmpty) {
+        if (finalPhone.startsWith('0')) finalPhone = finalPhone.substring(1);
+        finalPhone = '+62$finalPhone';
+      }
+
+      final id = await _databaseHelper.insertCustomer(Customer(
+        name: nameCtrl.text.trim(),
+        phone: finalPhone,
+        createdAt: DateTime.now(),
+      ).toMap());
+      return Customer(id: id, name: nameCtrl.text.trim(), phone: finalPhone, createdAt: DateTime.now());
+    }
+    return null;
   }
 
   Future<void> _loadItems() async {
@@ -121,7 +263,11 @@ class _PesanGosokPageState extends State<PesanGosokPage> {
     });
   }
 
-  Future<void> _submitOrder() async {
+  Future<void> _submitOrder(String paymentMode) async {
+    if (_isSubmitting) return;
+    setState(() => _isSubmitting = true);
+
+    try {
     if (_customerNameController.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Nama pelanggan harus diisi')),
@@ -165,82 +311,204 @@ class _PesanGosokPageState extends State<PesanGosokPage> {
     }
 
     final totalAmount = _calculateTotal();
+    
+    // BAYAR SETENGAH: ask partial amount early
+    int paidAmount = 0;
+    if (paymentMode == 'bayar_setengah') {
+      final inputAmount = await _showPartialPaymentDialog(totalAmount);
+      if (inputAmount == null || inputAmount <= 0) return;
+      paidAmount = inputAmount;
+    }
+
     final orderId = await _orderRepository.createOrder(
       _customerNameController.text,
       orderItems,
       totalAmount,
       userId,
+      customerPhone: _customerPhoneController.text.trim(),
     );
 
-    if (orderId != null) {
-      // If 'Lunas' checked, open payment screen and require successful payment
-      if (_isPaid) {
-        final order = Order(
-          id: orderId,
-          customerName: _customerNameController.text,
-          orderDate: DateTime.now(),
-          totalAmount: totalAmount,
-          items: orderItems,
-          status: 'Pending',
-          userId: userId,
-          isPaid: false,
-        );
-
-        final paymentSuccess = await Navigator.push<bool>(
-          context,
-          MaterialPageRoute(
-            builder: (context) => PaymentScreen(order: order),
-          ),
-        );
-
-        if (paymentSuccess != true) {
-          // Payment cancelled or failed; remove the created order
-          await _orderRepository.deleteOrder(orderId);
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Pembayaran dibatalkan')),
-            );
-          }
-          return;
-        }
-
-        // Get the updated order with payment info
-        final paidOrder = await _orderRepository.getOrder(orderId);
-        if (paidOrder == null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Gagal mendapatkan data pesanan')),
-          );
-          return;
-        }
-
-        // Navigate to receipt screen
-        if (mounted) {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (context) => ReceiptScreen(
-                order: paidOrder,
-                isPaid: true,
-                paymentMethod: paidOrder.paymentMethod,
-              ),
-            ),
-          );
-        }
-      } else {
-        // Not paid: simple create order flow
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Pesanan berhasil dibuat')),
-        );
-        _customerNameController.clear();
-        setState(() {
-          _weights.clear();
-          _notes.clear();
-        });
-      }
-    } else {
+    if (orderId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal membuat pesanan')),
       );
+      return;
     }
+
+    final order = await _orderRepository.getOrder(orderId);
+    if (order == null) return;
+
+    final dbHelper = DatabaseHelper.instance;
+
+    // === BELUM BAYAR ===
+    if (paymentMode == 'belum_bayar') {
+      final unpaidOrder = order.copyWith(isPaid: false, paidAmount: 0, paymentMethod: 'none');
+      await dbHelper.updateOrder(unpaidOrder);
+
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Pesanan berhasil dibuat')));
+      _customerNameController.clear();
+      _customerPhoneController.clear();
+      setState(() {
+        _weights.clear();
+        _notes.clear();
+      });
+
+      if (mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (context) => ReceiptScreen(
+              order: unpaidOrder,
+              isPaid: false,
+              paymentMethod: 'none',
+              paidAmount: 0,
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    // === BAYAR SETENGAH ===
+    if (paymentMode == 'bayar_setengah') {
+      final partialOrder = order.copyWith(isPaid: false, paidAmount: paidAmount, paymentMethod: 'none');
+      await dbHelper.updateOrder(partialOrder);
+
+      final paymentSuccess = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (context) => PaymentScreen(order: partialOrder.copyWith(totalAmount: paidAmount)),
+        ),
+      );
+
+      if (paymentSuccess != true) {
+        await _orderRepository.deleteOrder(orderId);
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Pembayaran dibatalkan')));
+        return;
+      }
+
+      final updatedOrder = await _orderRepository.getOrder(orderId);
+      final finalOrder = (updatedOrder ?? partialOrder).copyWith(
+        isPaid: false,
+        paidAmount: paidAmount,
+        totalAmount: totalAmount,
+      );
+      await dbHelper.updateOrder(finalOrder);
+
+      _customerNameController.clear();
+      _customerPhoneController.clear();
+      setState(() {
+        _weights.clear();
+        _notes.clear();
+      });
+
+      if (mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (context) => ReceiptScreen(
+              order: finalOrder,
+              isPaid: false,
+              paymentMethod: finalOrder.paymentMethod,
+              paidAmount: paidAmount,
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    // === LUNAS ===
+    final paymentSuccess = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => PaymentScreen(order: order),
+      ),
+    );
+
+    if (paymentSuccess != true) {
+      await _orderRepository.deleteOrder(orderId);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Pembayaran dibatalkan')));
+      return;
+    }
+
+    final paidOrder = await _orderRepository.getOrder(orderId);
+    if (paidOrder != null) {
+      final fullPaidOrder = paidOrder.copyWith(isPaid: true, paidAmount: totalAmount);
+      await dbHelper.updateOrder(fullPaidOrder);
+
+      _customerNameController.clear();
+      _customerPhoneController.clear();
+      setState(() {
+        _weights.clear();
+        _notes.clear();
+      });
+
+      if (mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (context) => ReceiptScreen(
+              order: fullPaidOrder,
+              isPaid: true,
+              paymentMethod: fullPaidOrder.paymentMethod,
+              paidAmount: totalAmount,
+            ),
+          ),
+        );
+      }
+    }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  Future<int?> _showPartialPaymentDialog(int total) {
+    final controller = TextEditingController();
+    return showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text('Bayar Setengah'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Total: ${formatRp(total)}', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            SizedBox(height: 16),
+            TextField(
+              controller: controller,
+              keyboardType: TextInputType.number,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Jumlah yang dibayar',
+                prefixText: 'Rp ',
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: Text('Batal', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final amount = int.tryParse(controller.text) ?? 0;
+              if (amount <= 0) {
+                ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Masukkan jumlah yang valid')));
+                return;
+              }
+              if (amount >= total) {
+                ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Untuk bayar penuh, gunakan tombol "Bayar Lunas"')));
+                return;
+              }
+              Navigator.pop(ctx, amount);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+            child: Text('Lanjut Bayar', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -255,13 +523,44 @@ class _PesanGosokPageState extends State<PesanGosokPage> {
           : Column(
               children: [
                 Padding(
-                  padding: EdgeInsets.all(16.0),
-                  child: TextField(
-                    controller: _customerNameController,
-                    decoration: InputDecoration(
-                      labelText: 'Nama Pelanggan',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.person),
+                  padding: const EdgeInsets.all(16.0),
+                  child: InkWell(
+                    onTap: _showCustomerPicker,
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: Colors.blue.withOpacity(0.3)),
+                        boxShadow: [BoxShadow(color: Colors.blue.withOpacity(0.05), blurRadius: 10)],
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: Colors.blue.withOpacity(0.1),
+                            child: Icon(Icons.person, color: Colors.blue),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _customerNameController.text.isEmpty ? 'Pilih Pelanggan' : _customerNameController.text,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                    color: _customerNameController.text.isEmpty ? Colors.grey : Colors.black,
+                                  ),
+                                ),
+                                if (_customerPhoneController.text.isNotEmpty)
+                                  Text(_customerPhoneController.text, style: TextStyle(color: Colors.grey[600], fontSize: 14)),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.arrow_forward_ios, size: 16, color: Colors.grey),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -281,10 +580,10 @@ class _PesanGosokPageState extends State<PesanGosokPage> {
                           subtitle: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Rp ${item.harga}/kg'),
+                              Text('${formatRp(item.harga)}/kg'),
                               if (weight > 0)
                                 Text(
-                                  'Total: Rp ${(item.harga * weight).round()} (${weight}kg)',
+                                  'Total: ${formatRp((item.harga * weight).round())} (${weight}kg)',
                                   style: TextStyle(color: Colors.blue),
                                 ),
                               if (hasNote)
@@ -332,47 +631,62 @@ class _PesanGosokPageState extends State<PesanGosokPage> {
                   child: Column(
                     children: [
                       Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                        'Total:',
-                        style: TextStyle(fontSize: 18),
-                        ),
-                        Text(
-                        'Rp${_calculateTotal()}',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.indigo,
-                        ),
-                        ),
-                      ],
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('Total:', style: TextStyle(fontSize: 18)),
+                          Text(
+                            '${formatRp(_calculateTotal())}',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.indigo,
+                            ),
+                          ),
+                        ],
                       ),
-                      SizedBox(height: 8),
-                      ElevatedButton(
-                      onPressed: _weights.isNotEmpty ? _submitOrder : null,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.indigo,
-                        minimumSize: Size(double.infinity, 50),
-                      ),
-                      child: Text(
-                        'Proses Pesanan',
-                        style: TextStyle(fontSize: 16, color: Colors.white),
-                      ),
-                      ),
-                      SizedBox(height: 8),
+                      SizedBox(height: 16),
+                      // 3 Payment Buttons
                       Row(
-                      children: [
-                        Checkbox(
-                        value: _isPaid,
-                        onChanged: (value) {
-                          setState(() {
-                          _isPaid = value ?? false;
-                          });
-                        },
-                        ),
-                        Text(_isPaid ? 'Lunas' : 'Belum Lunas'),
-                      ],
+                        children: [
+                          // Belum Bayar
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: _weights.isNotEmpty && !_isSubmitting ? () => _submitOrder('belum_bayar') : null,
+                              style: OutlinedButton.styleFrom(
+                                side: BorderSide(color: Colors.red),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                padding: EdgeInsets.symmetric(vertical: 14),
+                              ),
+                              child: Text('Belum\nBayar', textAlign: TextAlign.center, style: TextStyle(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold)),
+                            ),
+                          ),
+                          SizedBox(width: 8),
+                          // Bayar Setengah
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: _weights.isNotEmpty && !_isSubmitting ? () => _submitOrder('bayar_setengah') : null,
+                              style: OutlinedButton.styleFrom(
+                                side: BorderSide(color: Colors.orange),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                padding: EdgeInsets.symmetric(vertical: 14),
+                              ),
+                              child: Text('Bayar\nSetengah', textAlign: TextAlign.center, style: TextStyle(color: Colors.orange, fontSize: 12, fontWeight: FontWeight.bold)),
+                            ),
+                          ),
+                          SizedBox(width: 8),
+                          // Bayar Lunas
+                          Expanded(
+                            child: ElevatedButton(
+                              onPressed: _weights.isNotEmpty && !_isSubmitting ? () => _submitOrder('lunas') : null,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                padding: EdgeInsets.symmetric(vertical: 14),
+                              ),
+                              child: Text('Bayar\nLunas', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

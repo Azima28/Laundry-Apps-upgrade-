@@ -20,10 +20,7 @@ class _HistoryPengeringPageState extends State<HistoryPengeringPage> {
   final DatabaseHelper _db = DatabaseHelper.instance;
   bool _isLoading = true;
   final TextEditingController _searchController = TextEditingController();
-  // Date filter & statistics
-  DateTime? _startDate;
-  DateTime? _endDate;
-  bool _showOnlyToday = true;
+  DateTime _selectedDate = DateTime.now();
 
   Map<String, int> _machineUsageCounts = {};
   int _totalUsageCount = 0;
@@ -44,53 +41,20 @@ class _HistoryPengeringPageState extends State<HistoryPengeringPage> {
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
     try {
-      final machines = await _db.getAllMachines(type: 'pengering');
-      final usageRecords = await _db.getMachineUsageHistory();
-
-      // Filter records that belong to dryer machines
-      final dryerMachineNames = machines.map((m) => m.name).toSet();
-      List<Map<String, dynamic>> dryerUsage = usageRecords.where((record) {
-        return dryerMachineNames.contains(record['machine_name']);
-      }).toList();
+      // Fetch machine usage history for dryers only using the new database filter
+      final usageRecords = await _db.getMachineUsageHistory(type: 'pengering');
+      List<Map<String, dynamic>> dryerUsage = usageRecords;
 
       // Apply date range filter
       List<Map<String, dynamic>> dateFiltered = dryerUsage;
-      if (_showOnlyToday) {
-        final now = DateTime.now();
-        dateFiltered = dryerUsage.where((record) {
-          final startedAt = DateTime.parse(
-            record['started_at'] as String,
-          ).toLocal();
-          return startedAt.year == now.year &&
-              startedAt.month == now.month &&
-              startedAt.day == now.day;
-        }).toList();
-      } else if (_startDate != null && _endDate != null) {
-        final start = DateTime(
-          _startDate!.year,
-          _startDate!.month,
-          _startDate!.day,
-        );
-        final end = DateTime(
-          _endDate!.year,
-          _endDate!.month,
-          _endDate!.day,
-          23,
-          59,
-          59,
-          999,
-        );
-        dateFiltered = dryerUsage.where((record) {
-          final startedAt = DateTime.parse(
-            record['started_at'] as String,
-          ).toLocal();
-          final afterOrEqualStart =
-              startedAt.isAtSameMomentAs(start) || startedAt.isAfter(start);
-          final beforeOrEqualEnd =
-              startedAt.isAtSameMomentAs(end) || startedAt.isBefore(end);
-          return afterOrEqualStart && beforeOrEqualEnd;
-        }).toList();
-      }
+      dateFiltered = dryerUsage.where((record) {
+        final startedAt = DateTime.parse(
+          record['started_at'] as String,
+        ).toLocal();
+        return startedAt.year == _selectedDate.year &&
+               startedAt.month == _selectedDate.month &&
+               startedAt.day == _selectedDate.day;
+      }).toList();
 
       setState(() {
         _usageHistory = dateFiltered;
@@ -121,97 +85,179 @@ class _HistoryPengeringPageState extends State<HistoryPengeringPage> {
     }
   }
 
-  Future<void> _selectDateRange(BuildContext context) async {
-    final DateTimeRange? picked = await showDateRangePicker(
+  Future<void> _selectDate() async {
+    final DateTime? picked = await showDatePicker(
       context: context,
+      initialDate: _selectedDate,
       firstDate: DateTime(2020),
-      lastDate: DateTime(2030),
-      initialDateRange: _startDate != null && _endDate != null
-          ? DateTimeRange(start: _startDate!, end: _endDate!)
-          : DateTimeRange(start: DateTime.now(), end: DateTime.now()),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
     );
-
-    if (picked != null) {
-      setState(() {
-        _startDate = picked.start;
-        _endDate = picked.end;
-        _showOnlyToday = false;
-      });
-      await _loadData();
+    if (picked != null && picked != _selectedDate) {
+      setState(() => _selectedDate = picked);
+      _loadData();
     }
   }
 
-  void _toggleTodayFilter() {
-    setState(() {
-      _showOnlyToday = !_showOnlyToday;
-      if (_showOnlyToday) {
-        _startDate = null;
-        _endDate = null;
-      }
-    });
-    _loadData();
-  }
-
   void _showStatistics() {
-    showDialog(
+    int totalUsage = _filteredRecords.length;
+    int countSuccess = 0;
+    int countFailed = 0;
+    int countSended = 0;
+    Map<String, int> machineCount = {};
+    Map<String, int> machineSuccess = {};
+    Map<String, int> machineFailed = {};
+
+    for (var record in _filteredRecords) {
+      final status = record['status'] as String? ?? 'Success';
+      if (status == 'Success') countSuccess++;
+      else if (status == 'Failed') countFailed++;
+      else countSended++;
+
+      final name = record['machine_name'] as String? ?? 'Mesin Tak Dikenal';
+      machineCount[name] = (machineCount[name] ?? 0) + 1;
+      if (status == 'Success') machineSuccess[name] = (machineSuccess[name] ?? 0) + 1;
+      if (status == 'Failed') machineFailed[name] = (machineFailed[name] ?? 0) + 1;
+    }
+
+    final successRate = totalUsage > 0 ? ((countSuccess / totalUsage) * 100).toStringAsFixed(1) : '0';
+
+    showModalBottomSheet(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          'Statistik Penggunaan',
-          style: TextStyle(fontWeight: FontWeight.bold, color: _primaryColor),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Total Penggunaan: $_totalUsageCount kali',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
-                  color: _primaryColor,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.85,
+        minChildSize: 0.5,
+        maxChildSize: 0.95,
+        builder: (_, scrollController) => Container(
+          decoration: const BoxDecoration(color: Color(0xFFF5F7FA), borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          child: Column(children: [
+            Container(margin: const EdgeInsets.only(top: 12, bottom: 8), width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(2))),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Row(children: [
+                Icon(Icons.wb_sunny_rounded, color: Colors.orange, size: 24),
+                const SizedBox(width: 10),
+                Text('Statistik Pengering', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+              ]),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(controller: scrollController, padding: const EdgeInsets.all(20), children: [
+                // Summary cards
+                Row(children: [
+                  Expanded(child: _pStatCard('Total\nPenggunaan', '$totalUsage kali', _primaryColor, Icons.repeat_rounded)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _pStatCard('Tingkat\nSukses', '$successRate%', Colors.green, Icons.check_circle_rounded)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _pStatCard('Total\nMesin', '${machineCount.length}', Colors.purple, Icons.precision_manufacturing_rounded)),
+                ]),
+                const SizedBox(height: 24),
+
+                // Activation Status
+                _pSectionTitle('STATUS AKTIVASI'),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade200)),
+                  child: Column(children: [
+                    _pStatusBar(Icons.check_circle, 'Berhasil', countSuccess, Colors.green, totalUsage),
+                    const SizedBox(height: 12),
+                    _pStatusBar(Icons.send, 'Terkirim', countSended, Colors.blue, totalUsage),
+                    const SizedBox(height: 12),
+                    _pStatusBar(Icons.cancel, 'Gagal', countFailed, Colors.red, totalUsage),
+                  ]),
                 ),
-              ),
-              const Divider(height: 20),
-              Text(
-                'Detail per Mesin:',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              ...(_machineUsageCounts.keys.toList()..sort()).map((machineName) {
-                final count = _machineUsageCounts[machineName] ?? 0;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4.0),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        machineName,
-                        style: TextStyle(fontWeight: FontWeight.w500),
-                      ),
-                      Text(
-                        '$count kali',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: _primaryColor,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }),
-            ],
-          ),
+                const SizedBox(height: 24),
+
+                // Per machine breakdown
+                _pSectionTitle('Detail per Mesin'),
+                const SizedBox(height: 12),
+                if (machineCount.isEmpty)
+                  Center(child: Padding(padding: const EdgeInsets.all(20), child: Text('Belum ada data', style: TextStyle(color: Colors.grey[500]))))
+                else
+                  ...(machineCount.keys.toList()..sort()).map((name) {
+                    final total = machineCount[name] ?? 0;
+                    final success = machineSuccess[name] ?? 0;
+                    final failed = machineFailed[name] ?? 0;
+                    final pct = totalUsage > 0 ? (total / totalUsage) : 0.0;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 8)]),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                          Row(children: [
+                            Icon(Icons.wb_sunny_rounded, size: 16, color: Colors.orange),
+                            const SizedBox(width: 8),
+                            Text(name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                          ]),
+                          Text('$total kali', style: TextStyle(fontWeight: FontWeight.bold, color: _primaryColor, fontSize: 14)),
+                        ]),
+                        const SizedBox(height: 8),
+                        ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: pct, backgroundColor: Colors.grey[200], valueColor: const AlwaysStoppedAnimation(Colors.orange), minHeight: 6)),
+                        const SizedBox(height: 6),
+                        Row(children: [
+                          Icon(Icons.check_circle, size: 14, color: Colors.green),
+                          Text(' $success berhasil', style: TextStyle(fontSize: 12, color: Colors.green[700])),
+                          if (failed > 0) ...[
+                            const SizedBox(width: 12),
+                            Icon(Icons.error, size: 14, color: Colors.red),
+                            Text(' $failed gagal', style: TextStyle(fontSize: 12, color: Colors.red[700])),
+                          ],
+                          const Spacer(),
+                          Text('${(pct * 100).toStringAsFixed(1)}% dari total', style: TextStyle(fontSize: 11, color: Colors.grey[500])),
+                        ]),
+                      ]),
+                    );
+                  }),
+                const SizedBox(height: 40),
+              ]),
+            ),
+          ]),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text('Tutup', style: TextStyle(color: _primaryColor)),
-          ),
-        ],
       ),
     );
+  }
+
+  Widget _pStatCard(String label, String value, Color color, IconData icon) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), boxShadow: [BoxShadow(color: color.withValues(alpha: 0.1), blurRadius: 10, offset: const Offset(0, 4))]),
+      child: Column(children: [
+        Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: color.withValues(alpha: 0.1), shape: BoxShape.circle), child: Icon(icon, color: color, size: 20)),
+        const SizedBox(height: 8),
+        Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: color), textAlign: TextAlign.center),
+        const SizedBox(height: 4),
+        Text(label, style: TextStyle(fontSize: 11, color: Colors.grey[600]), textAlign: TextAlign.center),
+      ]),
+    );
+  }
+
+  Widget _pSectionTitle(String t) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+    decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(8)),
+    child: Text(t, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.orange, letterSpacing: 1.2)),
+  );
+
+  Widget _pStatusBar(IconData icon, String label, int count, Color color, int total) {
+    final pct = total > 0 ? (count / total) : 0.0;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 8),
+        Expanded(child: Text(label, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14))),
+        Text('$count kali', style: TextStyle(color: Colors.grey[600], fontSize: 13)),
+      ]),
+      const SizedBox(height: 6),
+      Row(children: [
+        Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: pct, backgroundColor: Colors.grey[200], valueColor: AlwaysStoppedAnimation(color), minHeight: 6))),
+        const SizedBox(width: 12),
+        Text('${(pct * 100).toStringAsFixed(0)}%', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: color)),
+      ]),
+    ]);
   }
 
   void _applySearch() {
@@ -491,6 +537,11 @@ class _HistoryPengeringPageState extends State<HistoryPengeringPage> {
 
   @override
   Widget build(BuildContext context) {
+    final dateStr = '${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}';
+    final isToday = _selectedDate.year == DateTime.now().year &&
+        _selectedDate.month == DateTime.now().month &&
+        _selectedDate.day == DateTime.now().day;
+
     return Scaffold(
       backgroundColor: _backgroundColor,
       appBar: AppBar(
@@ -506,27 +557,12 @@ class _HistoryPengeringPageState extends State<HistoryPengeringPage> {
         ),
         actions: [
           TextButton.icon(
-            icon: Icon(
-              Icons.today,
-              color: _showOnlyToday ? Colors.white : Colors.white70,
-            ),
+            onPressed: _selectDate,
+            icon: Icon(Icons.calendar_today, size: 18, color: _primaryColor),
             label: Text(
-              'Hari Ini',
-              style: TextStyle(
-                color: _showOnlyToday ? Colors.white : Colors.white70,
-              ),
+              isToday ? 'Hari Ini' : dateStr,
+              style: TextStyle(color: _primaryColor, fontWeight: FontWeight.bold),
             ),
-            onPressed: _toggleTodayFilter,
-            style: TextButton.styleFrom(
-              backgroundColor: _showOnlyToday
-                  ? _primaryColor
-                  : Colors.transparent,
-              padding: EdgeInsets.symmetric(horizontal: 12),
-            ),
-          ),
-          IconButton(
-            icon: Icon(Icons.date_range, color: _primaryColor),
-            onPressed: () => _selectDateRange(context),
           ),
           IconButton(
             icon: Icon(Icons.analytics_outlined, color: _primaryColor),

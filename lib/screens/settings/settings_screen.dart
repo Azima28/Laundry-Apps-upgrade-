@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-
+import 'package:shared_preferences/shared_preferences.dart';
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({Key? key}) : super(key: key);
 
@@ -60,6 +60,53 @@ class SettingsScreen extends StatelessWidget {
             onTap: () => Navigator.pushNamed(context, '/laundry_settings'),
           ),
           Divider(),
+          ListTile(
+            leading: Icon(Icons.message),
+            title: Text('WhatsApp Settings'),
+            subtitle: Text('Custom pesan ke pelanggan'),
+            onTap: () => _showWhatsAppSettingsDialog(context),
+          ),
+          Divider(),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showWhatsAppSettingsDialog(BuildContext context) async {
+    final prefs = await SharedPreferences.getInstance();
+    final currentTemplate = prefs.getString('wa_template') ?? 'Halo Kak {name}, pesanan laundry/gosok Kakak sudah siap. Bisa segera diambil ya. Terima kasih! - Laundry App';
+    final ctrl = TextEditingController(text: currentTemplate);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Template WhatsApp'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Gunakan {name} untuk nama pelanggan.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: 'Masukkan template pesan...',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          ElevatedButton(
+            onPressed: () async {
+              await prefs.setString('wa_template', ctrl.text);
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Template disimpan')));
+            },
+            child: const Text('Simpan'),
+          ),
         ],
       ),
     );

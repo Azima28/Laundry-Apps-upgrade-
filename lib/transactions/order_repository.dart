@@ -15,10 +15,11 @@ class OrderRepository {
     }
   }
 
-  Future<int?> createOrder(String customerName, List<OrderItem> items, int totalAmount, int userId) async {
+  Future<int?> createOrder(String customerName, List<OrderItem> items, int totalAmount, int userId, {String? customerPhone}) async {
     try {
       final order = Order(
         customerName: customerName,
+        customerPhone: customerPhone,
         orderDate: DateTime.now(),
         totalAmount: totalAmount,
         items: items,

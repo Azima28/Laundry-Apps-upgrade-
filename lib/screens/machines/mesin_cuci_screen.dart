@@ -52,6 +52,18 @@ class _MesinCuciScreenState extends State<MesinCuciScreen> {
     super.initState();
     _loadSavedMachines();
     _loadCustomOrder();
+    _loadBaseUrl();
+  }
+
+  Future<void> _loadBaseUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    final url = prefs.getString('machines_base_url_cuci') ?? 'http://azima.local:5001/';
+    setState(() => _baseUrlCtrl.text = url);
+  }
+
+  Future<void> _saveBaseUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('machines_base_url_cuci', url);
   }
 
   Future<void> _loadCustomOrder() async {
@@ -237,12 +249,105 @@ class _MesinCuciScreenState extends State<MesinCuciScreen> {
     );
   }
 
+  Future<void> _showAddMachineDialog() async {
+    final nameCtrl = TextEditingController();
+    final labelCtrl = TextEditingController();
+    final urlCtrl = TextEditingController(text: _baseUrlCtrl.text);
+
+    await showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Tambah Mesin Manual'),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'ID Mesin (Unik)',
+                  hintText: 'misal: cuci_01',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: labelCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Label Mesin',
+                  hintText: 'misal: Mesin 1',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: urlCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'URL Mesin',
+                  hintText: 'http://ip_mesin:5001/',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Batal')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF3F51B5)),
+            onPressed: () async {
+              final name = nameCtrl.text.trim();
+              final label = labelCtrl.text.trim();
+              final url = urlCtrl.text.trim();
+
+              if (name.isEmpty || url.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ID dan URL wajib diisi')));
+                return;
+              }
+
+              final now = DateTime.now();
+              final m = MachineModel(
+                name: name,
+                url: url,
+                key: label.isNotEmpty ? label : name,
+                createdAt: now,
+                machineType: 'cuci',
+              );
+
+              await _db.insertMachine(m);
+              await _loadSavedMachines();
+              
+              // Ensure we have a state entry for it
+              if (!_machineStates.containsKey(name)) {
+                _machineStates[name] = {
+                  'state': 'unknown',
+                  'run_state': '-',
+                  'remain_time': '-',
+                  'current_course': '-',
+                  'url': url,
+                  'title': label
+                };
+              }
+
+              setState(() {});
+              Navigator.pop(context);
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Mesin manual berhasil ditambahkan')));
+            },
+            child: const Text('Tambah', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _fetchFromUrl() async {
     final url = _baseUrlCtrl.text.trim();
     if (url.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Masukkan URL')));
       return;
     }
+    await _saveBaseUrl(url);
 
     setState(() => _isLoading = true);
     try {
@@ -274,6 +379,13 @@ class _MesinCuciScreenState extends State<MesinCuciScreen> {
       appBar: AppBar(
         title: const Text('Mesin Cuci'),
         backgroundColor: const Color(0xFF3F51B5),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.add_circle_outline),
+            tooltip: 'Tambah Manual',
+            onPressed: () => _showAddMachineDialog(),
+          ),
+        ],
       ),
       body: Padding(
         padding: const EdgeInsets.all(12),

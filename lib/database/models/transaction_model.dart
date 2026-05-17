@@ -15,6 +15,7 @@ class TransactionModel {
   final int? machineId;
   final int? parentId;
   final bool isUsed;
+  final int? durationDays;
   final DateTime createdAt;
 
   TransactionModel({
@@ -28,6 +29,7 @@ class TransactionModel {
     this.machineId,
     this.parentId,
     this.isUsed = false,
+    this.durationDays,
     required this.createdAt,
   });
 
@@ -43,6 +45,7 @@ class TransactionModel {
       'machine_id': machineId,
       'parent_id': parentId,
       'is_used': isUsed ? 1 : 0,
+      'duration_days': durationDays,
       'created_at': createdAt.toIso8601String(),
     };
   }
@@ -59,6 +62,7 @@ class TransactionModel {
       machineId: map['machine_id'],
       parentId: map['parent_id'],
       isUsed: map['is_used'] == 1,
+      durationDays: map['duration_days'],
       createdAt: DateTime.parse(map['created_at']),
     );
   }
@@ -74,6 +78,7 @@ class TransactionModel {
     int? machineId,
     int? parentId,
     bool? isUsed,
+    int? durationDays,
     DateTime? createdAt,
   }) {
     return TransactionModel(
@@ -87,6 +92,7 @@ class TransactionModel {
       machineId: machineId ?? this.machineId,
       parentId: parentId ?? this.parentId,
       isUsed: isUsed ?? this.isUsed,
+      durationDays: durationDays ?? this.durationDays,
       createdAt: createdAt ?? this.createdAt,
     );
   }

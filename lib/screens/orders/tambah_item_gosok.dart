@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../transactions/transaction_repository.dart';
 import '../../database/models/transaction_model.dart';
+import '../../utils/currency_format.dart';
 
 class TambahItemGosokScreen extends StatefulWidget {
   @override
@@ -10,6 +11,7 @@ class TambahItemGosokScreen extends StatefulWidget {
 class _TambahItemGosokScreenState extends State<TambahItemGosokScreen> {
   final TextEditingController _namaController = TextEditingController();
   final TextEditingController _hargaPerKiloController = TextEditingController();
+  final TextEditingController _durasiController = TextEditingController();
   final TransactionRepository _repository = TransactionRepository();
   List<TransactionModel> _items = [];
 
@@ -23,6 +25,7 @@ class _TambahItemGosokScreenState extends State<TambahItemGosokScreen> {
   void dispose() {
     _namaController.dispose();
     _hargaPerKiloController.dispose();
+    _durasiController.dispose();
     super.dispose();
   }
 
@@ -52,11 +55,21 @@ class _TambahItemGosokScreenState extends State<TambahItemGosokScreen> {
       return;
     }
 
+    final String durasiText = _durasiController.text.trim();
+    final int? durasi = int.tryParse(durasiText);
+    if (durasiText.isNotEmpty && (durasi == null || durasi < 0)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Durasi tidak valid (isi angka hari)')),
+      );
+      return;
+    }
+
     final transaction = TransactionModel(
       nama: nama,
       harga: harga,
       isUnlimitedStock: true, // Ironing service doesn't need stock
       type: TransactionType.iron,
+      durationDays: durasi ?? 0,
       createdAt: DateTime.now(),
     );
 
@@ -65,6 +78,7 @@ class _TambahItemGosokScreenState extends State<TambahItemGosokScreen> {
       if (success > 0) {
         _namaController.clear();
         _hargaPerKiloController.clear();
+        _durasiController.clear();
         _loadItems();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Item berhasil ditambahkan')),
@@ -126,6 +140,17 @@ class _TambahItemGosokScreenState extends State<TambahItemGosokScreen> {
                       ),
                     ),
                     SizedBox(height: 16.0),
+                    TextField(
+                      controller: _durasiController,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: 'Pengerjaan (Hari)',
+                        border: OutlineInputBorder(),
+                        hintText: 'Contoh: 3 (Isi 0 jika hari ini)',
+                        suffixText: ' Hari',
+                      ),
+                    ),
+                    SizedBox(height: 16.0),
                     ElevatedButton(
                       onPressed: _tambahItem,
                       style: ElevatedButton.styleFrom(
@@ -147,7 +172,7 @@ class _TambahItemGosokScreenState extends State<TambahItemGosokScreen> {
                     final item = _items[index];
                     return ListTile(
                       title: Text(item.nama),
-                      subtitle: Text('Rp ${item.harga}/kg'),
+                      subtitle: Text('${formatRp(item.harga)}/kg • Durasi: ${item.durationDays ?? 0} hari'),
                       trailing: IconButton(
                         icon: Icon(Icons.delete),
                         onPressed: () async {

@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 import '../../database/models/order_model.dart';
 import '../../transactions/order_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../database/models/transaction_model.dart';
+import '../../transactions/transaction_repository.dart';
+import '../../database/models/database_helper.dart';
+import '../../utils/currency_format.dart';
 
 class HistoryGosokPage extends StatefulWidget {
   @override
@@ -13,9 +17,7 @@ class _HistoryGosokPageState extends State<HistoryGosokPage> {
   List<Order> _orders = [];
   List<Order> _filteredOrders = [];
   bool _isLoading = true;
-  DateTime? _startDate;
-  DateTime? _endDate;
-  bool _showOnlyToday = true;
+  DateTime _selectedDate = DateTime.now();
   final TextEditingController _searchController = TextEditingController();
   
   // For statistics
@@ -27,6 +29,7 @@ class _HistoryGosokPageState extends State<HistoryGosokPage> {
   void initState() {
     super.initState();
     _loadOrders();
+    _searchController.addListener(_filterOrders);
   }
 
   @override
@@ -54,120 +57,138 @@ class _HistoryGosokPageState extends State<HistoryGosokPage> {
   }
 
   void _filterOrders() {
+    final query = _searchController.text.toLowerCase();
     setState(() {
-      // Start with all orders
-      var filtered = _orders;
-
-      // Apply date filter
-      if (_showOnlyToday) {
-        final today = DateTime.now();
-        filtered = filtered.where((order) => 
-          order.orderDate.year == today.year &&
-          order.orderDate.month == today.month &&
-          order.orderDate.day == today.day
-        ).toList();
-      } else if (_startDate != null && _endDate != null) {
-        filtered = filtered.where((order) =>
-          order.orderDate.isAfter(_startDate!.subtract(Duration(days: 1))) &&
-          order.orderDate.isBefore(_endDate!.add(Duration(days: 1)))
-        ).toList();
+      if (query.isEmpty) {
+        _filteredOrders = _orders;
+      } else {
+        _filteredOrders = _orders.where((order) {
+          return order.customerName.toLowerCase().contains(query) ||
+                 order.items.any((item) => item.itemName.toLowerCase().contains(query));
+        }).toList();
       }
-
-      // Apply search filter if any
-      if (_searchController.text.isNotEmpty) {
-        String query = _searchController.text.toLowerCase();
-        filtered = filtered.where((order) =>
-          order.customerName.toLowerCase().contains(query) ||
-          order.items.any((item) => item.itemName.toLowerCase().contains(query))
-        ).toList();
-      }
-
-      // Sort by date, newest first
-      filtered.sort((a, b) => b.orderDate.compareTo(a.orderDate));
-      
-      _filteredOrders = filtered;
       _calculateStatistics();
     });
   }
 
-  Future<void> _selectDateRange(BuildContext context) async {
-    try {
-      final now = DateTime.now();
-      final lastMonth = now.subtract(Duration(days: 30));
-      
-      final DateTimeRange? picked = await showDateRangePicker(
-        context: context,
-        firstDate: DateTime(2020),
-        lastDate: now,
-        initialDateRange: DateTimeRange(
-          start: _startDate ?? lastMonth,
-          end: _endDate ?? now,
-        ),
-        builder: (BuildContext context, Widget? child) {
-          return Theme(
-            data: Theme.of(context).copyWith(
-              colorScheme: Theme.of(context).colorScheme.copyWith(
-                primary: Colors.indigo,
-                onPrimary: Colors.white,
-                surface: Colors.white,
-                onSurface: Colors.black,
-              ),
-            ),
-            child: child!,
-          );
-        },
-      );
-
-      if (picked != null) {
-        setState(() {
-          _startDate = DateTime(
-            picked.start.year, 
-            picked.start.month, 
-            picked.start.day,
-            0, 0, 0
-          );
-          _endDate = DateTime(
-            picked.end.year, 
-            picked.end.month, 
-            picked.end.day, 
-            23, 59, 59
-          );
-          _showOnlyToday = false;
-        });
-        
-        // Ensure we have the correct date range before filtering
-        print('Date Range Selected: ${_startDate!.toIso8601String()} to ${_endDate!.toIso8601String()}');
-        await _loadOrders();
-      }
-    } catch (e) {
-      print('Error selecting date range: $e');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal memilih tanggal. Silakan coba lagi.')),
-      );
-    }
-  }
-
-  void _toggleTodayFilter() {
-    setState(() {
-      _showOnlyToday = !_showOnlyToday;
-      if (_showOnlyToday) {
-        _startDate = null;
-        _endDate = null;
-      }
-    });
-    _loadOrders(); // Reload the orders with the new filter
-  }
-
-  Future<void> _updatePaymentStatus(Order order) async {
-    final success = await _repository.updateOrderPaymentStatus(order.id!, !order.isPaid);
-    if (success) {
+  Future<void> _selectDate() async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked != null && picked != _selectedDate) {
+      setState(() => _selectedDate = picked);
       _loadOrders();
     }
   }
 
-  Future<void> _updateOrderStatus(Order order) async {
-    // Toggle between 'pending' and 'completed'
-    final String newStatus = order.status == 'completed' ? 'pending' : 'completed';
+  void _showPaymentDialog(Order order) {
+    final sisaTagihan = order.totalAmount - order.paidAmount;
+    final controller = TextEditingController(text: sisaTagihan.toString());
+    String selectedMethod = 'cash';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('Bayar Tagihan'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Total: ${formatRp(order.totalAmount)}'),
+              Text('Telah Dibayar: ${formatRp(order.paidAmount)}'),
+              Text('Sisa: ${formatRp(sisaTagihan)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+              SizedBox(height: 16),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Jumlah Pembayaran',
+                  prefixText: 'Rp ',
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
+              SizedBox(height: 16),
+              Text('Metode Pembayaran:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+              SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('Cash'),
+                      selected: selectedMethod == 'cash',
+                      onSelected: (_) => setDialogState(() => selectedMethod = 'cash'),
+                      selectedColor: Colors.green.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('QRIS'),
+                      selected: selectedMethod == 'qris',
+                      onSelected: (_) => setDialogState(() => selectedMethod = 'qris'),
+                      selectedColor: Colors.blue.withValues(alpha: 0.2),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Batal', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final amountStr = controller.text.replaceAll(RegExp(r'[^0-9]'), '');
+                final amount = int.tryParse(amountStr) ?? 0;
+
+                if (amount <= 0) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Masukkan jumlah yang valid')));
+                  return;
+                }
+                if (amount > sisaTagihan) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Jumlah bayar melebihi sisa tagihan')));
+                  return;
+                }
+
+                Navigator.pop(ctx);
+
+                final newPaidAmount = order.paidAmount + amount;
+                final isFullyPaid = newPaidAmount >= order.totalAmount;
+
+                final updatedOrder = order.copyWith(
+                  isPaid: isFullyPaid,
+                  paidAmount: newPaidAmount,
+                  paymentMethod: selectedMethod,
+                );
+
+                final dbHelper = DatabaseHelper.instance;
+                await dbHelper.updateOrder(updatedOrder);
+
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Pembayaran sebesar ${formatRp(amount)} berhasil dicatat')),
+                  );
+                  _loadOrders();
+                }
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+              child: Text('Konfirmasi Bayar', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _updateOrderStatus(Order order, String newStatus) async {
     final success = await _repository.updateOrderStatus(order.id!, newStatus);
     if (success) {
       _loadOrders();
@@ -182,162 +203,196 @@ class _HistoryGosokPageState extends State<HistoryGosokPage> {
   }
 
   Future<void> _loadOrders() async {
-    try {
-      setState(() {
-        _isLoading = true;
-      });
+    setState(() {
+      _isLoading = true;
+    });
 
-      final prefs = await SharedPreferences.getInstance();
-      final userId = prefs.getInt('user_id');
-      
-      if (userId == null) {
-        Navigator.of(context).pushReplacementNamed('/');
-        return;
-      }
-
-      // Get all orders
-      final orders = await _repository.getAllOrders(userId: userId);
-      
-      // First filter for ironing orders (has kg in notes)
-      var filteredOrders = orders.where((order) => 
-        order.items.any((item) => item.note?.toLowerCase().contains('kg') ?? false)
-      ).toList();
-
-      // Then apply date filters
-      if (_showOnlyToday) {
-        final now = DateTime.now();
-        final today = DateTime(now.year, now.month, now.day);
-        final tomorrow = today.add(Duration(days: 1));
-        
-        filteredOrders = filteredOrders.where((order) {
-          return order.orderDate.isAfter(today.subtract(Duration(seconds: 1))) && 
-                 order.orderDate.isBefore(tomorrow);
-        }).toList();
-      } else if (_startDate != null && _endDate != null) {
-        filteredOrders = filteredOrders.where((order) {
-          return order.orderDate.isAfter(_startDate!.subtract(Duration(seconds: 1))) && 
-                 order.orderDate.isBefore(_endDate!.add(Duration(seconds: 1)));
-        }).toList();
-      }
-
-      // Sort by date, newest first
-      filteredOrders.sort((a, b) => b.orderDate.compareTo(a.orderDate));
-
-      setState(() {
-        _orders = filteredOrders;
-        _filteredOrders = filteredOrders;
-        _isLoading = false;
-      });
-
-      _calculateStatistics();
-
-      // Debug log
-      print('Loaded ${filteredOrders.length} orders');
-      if (_startDate != null && _endDate != null) {
-        print('Date range: ${_startDate!.toIso8601String()} to ${_endDate!.toIso8601String()}');
-      }
-      
-    } catch (e) {
-      print('Error loading orders: $e');
-      setState(() {
-        _isLoading = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error loading orders: $e')),
-      );
+    final prefs = await SharedPreferences.getInstance();
+    final userId = prefs.getInt('user_id');
+    
+    if (userId == null) {
+      Navigator.of(context).pushReplacementNamed('/');
+      return;
     }
+
+    final orders = await _repository.getAllOrders(userId: userId);
+    
+    // Get all transactions to identify iron items
+    final transactionRepo = TransactionRepository();
+    final allTransactions = await transactionRepo.getAllTransactions();
+    final ironItemIds = allTransactions
+        .where((t) => t.type == TransactionType.iron)
+        .map((t) => t.id)
+        .toSet();
+
+    // Filter for ironing orders only
+    var ironOrders = orders.where((order) => 
+      order.items.any((item) => ironItemIds.contains(item.itemId))
+    ).toList();
+
+    ironOrders = ironOrders.where((order) {
+      final od = order.orderDate;
+      return od.year == _selectedDate.year &&
+             od.month == _selectedDate.month &&
+             od.day == _selectedDate.day;
+    }).toList();
+
+    // Sort by date, newest first
+    ironOrders.sort((a, b) => b.orderDate.compareTo(a.orderDate));
+
+    setState(() {
+      _orders = ironOrders;
+      _filteredOrders = ironOrders;
+      _isLoading = false;
+    });
+
+    _calculateStatistics();
+    _filterOrders();
   }
 
   String _formatDateTime(DateTime dateTime) {
     return '${dateTime.day}/${dateTime.month}/${dateTime.year} ${dateTime.hour}:${dateTime.minute.toString().padLeft(2, '0')}';
   }
 
+  Color _getStatusColor(String status) {
+    switch (status.toLowerCase()) {
+      case 'pending':
+        return Colors.orange;
+      case 'proses':
+      case 'processing':
+        return Colors.blue;
+      case 'completed':
+        return Colors.green;
+      case 'cancelled':
+        return Colors.red;
+      default:
+        return Colors.grey;
+    }
+  }
+
   void _showOrderDetails(Order order) {
+    final sisaTagihan = order.totalAmount - order.paidAmount;
+    
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Detail Pesanan'),
         content: SingleChildScrollView(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Customer: ${order.customerName}'),
+              Text(
+                'Nama Pemesan: ${order.customerName}',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              SizedBox(height: 8),
               Text('Tanggal: ${_formatDateTime(order.orderDate)}'),
-              Divider(),
-              ...order.items.map((item) {
-                // Extract weight and note
-                String weightStr = item.note?.split(' ').first ?? '0';
-                String? additionalNote = item.note?.contains(' - ') ?? false
-                    ? item.note?.split(' - ').last
-                    : null;
-                
-                return ListTile(
-                  title: Text(item.itemName),
-                  subtitle: Column(
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Berat: $weightStr kg'),
-                      if (additionalNote != null)
-                        Text('Catatan: $additionalNote'),
-                      Text('Harga: Rp${item.price}'),
+                      Text('Status: ${order.status}'),
+                      SizedBox(height: 4),
+                      Text(
+                        order.isPaid 
+                          ? "LUNAS" 
+                          : (order.paidAmount > 0 ? "BELUM LUNAS" : "BELUM BAYAR"),
+                        style: TextStyle(
+                          color: order.isPaid ? Colors.green : (order.paidAmount > 0 ? Colors.orange : Colors.red),
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ],
                   ),
-                );
-              }),
+                  Column(
+                    children: [
+                      if (order.status.toLowerCase() == 'pending')
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            _updateOrderStatus(order, 'Completed');
+                          },
+                          child: Text('Selesaikan'),
+                          style: TextButton.styleFrom(foregroundColor: Colors.green),
+                        ),
+                      if (!order.isPaid)
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            _showPaymentDialog(order);
+                          },
+                          icon: Icon(Icons.payment, size: 16, color: Colors.white),
+                          label: Text('Bayar Cicilan', style: TextStyle(color: Colors.white)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.blue,
+                            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+              if (!order.isPaid && order.paidAmount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8.0),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Telah Dibayar:', style: TextStyle(color: Colors.grey[700])),
+                      Text('${formatRp(order.paidAmount)}', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                ),
+              if (!order.isPaid)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4.0),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Sisa Tagihan:', style: TextStyle(color: Colors.grey[700])),
+                      Text('${formatRp(sisaTagihan)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                    ],
+                  ),
+                ),
+              Divider(),
+              ...order.items.map((item) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(item.itemName),
+                          Text(
+                            '${item.quantity}x @ ${formatRp(item.price)}',
+                            style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                          ),
+                          if (item.note?.isNotEmpty == true)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                'Catatan: ${item.note}',
+                                style: TextStyle(color: Colors.grey[600], fontSize: 12, fontStyle: FontStyle.italic),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Text('${formatRp(item.quantity * item.price)}'),
+                  ],
+                ),
+              )),
               Divider(),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('Total:', style: TextStyle(fontWeight: FontWeight.bold)),
-                  Text(
-                    'Rp${order.totalAmount}',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-              SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('Status Pembayaran:'),
-                  Row(
-                    children: [
-                      Icon(
-                        order.isPaid ? Icons.check_circle : Icons.pending,
-                        color: order.isPaid ? Colors.green : Colors.orange,
-                      ),
-                      SizedBox(width: 4),
-                      Text(
-                        order.isPaid ? 'Lunas' : 'Belum Lunas',
-                        style: TextStyle(
-                          color: order.isPaid ? Colors.green : Colors.orange,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('Status Pengerjaan:'),
-                  Row(
-                    children: [
-                      Icon(
-                        order.status == 'completed' ? Icons.check_circle : Icons.pending,
-                        color: order.status == 'completed' ? Colors.green : Colors.orange,
-                      ),
-                      SizedBox(width: 4),
-                      Text(
-                        order.status == 'completed' ? 'Selesai' : 'Dalam Proses',
-                        style: TextStyle(
-                          color: order.status == 'completed' ? Colors.green : Colors.orange,
-                        ),
-                      ),
-                    ],
-                  ),
+                  Text('Total', style: TextStyle(fontWeight: FontWeight.bold)),
+                  Text('${formatRp(order.totalAmount)}', style: TextStyle(fontWeight: FontWeight.bold)),
                 ],
               ),
             ],
@@ -345,7 +400,7 @@ class _HistoryGosokPageState extends State<HistoryGosokPage> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.of(context).pop(),
             child: Text('Tutup'),
           ),
         ],
@@ -353,184 +408,389 @@ class _HistoryGosokPageState extends State<HistoryGosokPage> {
     );
   }
 
+  String _fmtRp(int amount) {
+    String s = amount.toString();
+    String result = '';
+    int count = 0;
+    for (int i = s.length - 1; i >= 0; i--) {
+      result = s[i] + result;
+      count++;
+      if (count == 3 && i > 0) { result = '.' + result; count = 0; }
+    }
+    return 'Rp $result';
+  }
+
   void _showStatistics() {
-    showDialog(
+    int totalOrders = _filteredOrders.length;
+    int totalRevenue = 0;
+    int totalPaid = 0;
+    int totalPiutang = 0;
+    int countLunas = 0;
+    int countCicilan = 0;
+    int countBelumBayar = 0;
+    int amountLunas = 0;
+    int amountCicilan = 0;
+    int amountBelumBayar = 0;
+    int totalSisaCicilan = 0;
+    int countPending = 0;
+    int countCompleted = 0;
+    Map<String, int> itemQty = {};
+    Map<String, int> itemRev = {};
+    Map<String, double> itemWeight = {};
+
+    for (var order in _filteredOrders) {
+      totalRevenue += order.totalAmount;
+      totalPaid += order.paidAmount;
+      totalPiutang += (order.totalAmount - order.paidAmount);
+
+      if (order.isPaid) { countLunas++; amountLunas += order.totalAmount; }
+      else if (order.paidAmount > 0) { countCicilan++; amountCicilan += order.totalAmount; totalSisaCicilan += (order.totalAmount - order.paidAmount); }
+      else { countBelumBayar++; amountBelumBayar += order.totalAmount; }
+
+      final s = order.status.toLowerCase();
+      if (s == 'completed' || s == 'selesai') { countCompleted++; }
+      else { countPending++; }
+
+      for (var item in order.items) {
+        itemQty[item.itemName] = (itemQty[item.itemName] ?? 0) + item.quantity;
+        itemRev[item.itemName] = (itemRev[item.itemName] ?? 0) + (item.price * item.quantity);
+        String weightStr = item.note?.split(' ').first ?? '0';
+        double weight = double.tryParse(weightStr) ?? 0;
+        itemWeight[item.itemName] = (itemWeight[item.itemName] ?? 0) + weight;
+      }
+    }
+
+    showModalBottomSheet(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Statistik'),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Total Pendapatan: Rp$_totalRevenue',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              Divider(),
-              Text('Total Berat per Item:'),
-              ..._totalWeight.entries.map((e) => Padding(
-                padding: EdgeInsets.only(left: 16.0),
-                child: Text('${e.key}: ${e.value.toStringAsFixed(1)} kg'),
-              )),
-              Divider(),
-              Text('Total Pendapatan per Item:'),
-              ..._itemRevenues.entries.map((e) => Padding(
-                padding: EdgeInsets.only(left: 16.0),
-                child: Text('${e.key}: Rp${e.value}'),
-              )),
-            ],
-          ),
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.92,
+        minChildSize: 0.5,
+        maxChildSize: 0.95,
+        builder: (_, scrollController) => Container(
+          decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          child: Column(children: [
+            Container(margin: const EdgeInsets.only(top: 12, bottom: 8), width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(2))),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Row(children: [
+                Icon(Icons.menu_book_rounded, color: Colors.deepOrange, size: 24),
+                const SizedBox(width: 10),
+                const Text('Laporan Gosok', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+              ]),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(controller: scrollController, padding: const EdgeInsets.all(20), children: [
+                // LAPORAN KEUANGAN
+                _gSectionHeader('LAPORAN KEUANGAN'),
+                const SizedBox(height: 12),
+                _gBookCard([
+                  _gBookLine('Total Pendapatan', _fmtRp(totalRevenue), bold: true),
+                  const Divider(height: 16),
+                  _gBookLine('Sudah Diterima', _fmtRp(totalPaid), color: Colors.green),
+                  _gBookLine('Belum Dibayar', '- ${_fmtRp(amountBelumBayar)}', color: Colors.red),
+                  _gBookLine('Sisa Cicilan', '- ${_fmtRp(totalSisaCicilan)}', color: Colors.orange),
+                  _gDividerDouble(),
+                  _gBookLine('Total Uang Masuk', _fmtRp(totalPaid), bold: true, color: Colors.green, size: 16),
+                  _gBookLine('Total Piutang', _fmtRp(totalPiutang), bold: true, color: Colors.red, size: 16),
+                ]),
+
+                const SizedBox(height: 20),
+                // RINCIAN PESANAN
+                _gSectionHeader('RINCIAN PESANAN'),
+                const SizedBox(height: 12),
+                _gBookCard([
+                  _gBookLine('Total Pesanan', '$totalOrders pesanan', bold: true),
+                  const Divider(height: 16),
+                  _gBookLineIcon(Icons.check_circle, 'Lunas', '$countLunas pesanan (${_fmtRp(amountLunas)})', Colors.green),
+                  const SizedBox(height: 6),
+                  _gBookLineIcon(Icons.schedule, 'Cicilan', '$countCicilan pesanan (${_fmtRp(amountCicilan)})', Colors.orange),
+                  const SizedBox(height: 6),
+                  _gBookLineIcon(Icons.cancel, 'Belum Bayar', '$countBelumBayar pesanan (${_fmtRp(amountBelumBayar)})', Colors.red),
+                  const Divider(height: 20),
+                  _gBookLine('Rata-rata/Pesanan', totalOrders > 0 ? _fmtRp((totalRevenue / totalOrders).round()) : 'Rp 0'),
+                ]),
+
+                const SizedBox(height: 20),
+                // STATUS PENGERJAAN
+                _gSectionHeader('STATUS PENGERJAAN'),
+                const SizedBox(height: 12),
+                _gBookCard([
+                  _gProgressLine('Selesai', countCompleted, totalOrders, Colors.green),
+                  const SizedBox(height: 10),
+                  _gProgressLine('Pending', countPending, totalOrders, Colors.orange),
+                ]),
+
+                const SizedBox(height: 20),
+                // RINCIAN PER ITEM
+                _gSectionHeader('RINCIAN PER ITEM'),
+                const SizedBox(height: 12),
+                if (itemQty.isEmpty)
+                  _gBookCard([Center(child: Text('Belum ada data', style: TextStyle(color: Colors.grey[400])))])
+                else
+                  _gBookCard([
+                    Row(children: [
+                      Expanded(flex: 3, child: Text('Nama Item', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.grey[600]))),
+                      Expanded(flex: 1, child: Text('Qty', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.grey[600]), textAlign: TextAlign.center)),
+                      Expanded(flex: 1, child: Text('Berat', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.grey[600]), textAlign: TextAlign.center)),
+                      Expanded(flex: 2, child: Text('Pendapatan', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.grey[600]), textAlign: TextAlign.end)),
+                    ]),
+                    const Divider(height: 12),
+                    ...(itemQty.keys.toList()..sort((a, b) => (itemRev[b] ?? 0).compareTo(itemRev[a] ?? 0))).map((name) {
+                      final w = itemWeight[name] ?? 0;
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(children: [
+                          Expanded(flex: 3, child: Text(name, style: const TextStyle(fontSize: 13))),
+                          Expanded(flex: 1, child: Text('${itemQty[name]}', style: const TextStyle(fontSize: 13), textAlign: TextAlign.center)),
+                          Expanded(flex: 1, child: Text(w > 0 ? '${w.toStringAsFixed(1)}kg' : '-', style: TextStyle(fontSize: 12, color: Colors.grey[600]), textAlign: TextAlign.center)),
+                          Expanded(flex: 2, child: Text(_fmtRp(itemRev[name] ?? 0), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600), textAlign: TextAlign.end)),
+                        ]),
+                      );
+                    }),
+                    _gDividerDouble(),
+                    Row(children: [
+                      Expanded(flex: 3, child: Text('TOTAL', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13))),
+                      Expanded(flex: 1, child: Text('${itemQty.values.fold(0, (a, b) => a + b)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13), textAlign: TextAlign.center)),
+                      Expanded(flex: 1, child: SizedBox()),
+                      Expanded(flex: 2, child: Text(_fmtRp(totalRevenue), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.green), textAlign: TextAlign.end)),
+                    ]),
+                  ]),
+                const SizedBox(height: 40),
+              ]),
+            ),
+          ]),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Tutup'),
-          ),
-        ],
       ),
     );
+  }
+
+  Widget _gSectionHeader(String t) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+    decoration: BoxDecoration(color: Colors.deepOrange.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(8)),
+    child: Text(t, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.deepOrange, letterSpacing: 1.2)),
+  );
+
+  Widget _gBookCard(List<Widget> children) => Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade200)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+  );
+
+  Widget _gBookLine(String label, String value, {bool bold = false, Color? color, double size = 14}) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 3),
+    child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+      Text(label, style: TextStyle(fontSize: size, fontWeight: bold ? FontWeight.bold : FontWeight.normal, color: color ?? Colors.black87)),
+      Text(value, style: TextStyle(fontSize: size, fontWeight: bold ? FontWeight.bold : FontWeight.w600, color: color ?? Colors.black87)),
+    ]),
+  );
+
+  Widget _gBookLineIcon(IconData icon, String label, String value, Color color) => Row(children: [
+    Icon(icon, size: 18, color: color), const SizedBox(width: 8),
+    Expanded(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: color))),
+    Text(value, style: TextStyle(fontSize: 13, color: Colors.grey[700])),
+  ]);
+
+  Widget _gDividerDouble() => Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Column(children: [Container(height: 1, color: Colors.black54), const SizedBox(height: 2), Container(height: 1, color: Colors.black54)]));
+
+  Widget _gProgressLine(String label, int count, int total, Color color) {
+    final pct = total > 0 ? (count / total) : 0.0;
+    return Row(children: [
+      Container(width: 10, height: 10, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+      const SizedBox(width: 10),
+      Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14))),
+      Text('$count', style: TextStyle(fontWeight: FontWeight.bold, color: color, fontSize: 14)),
+      const SizedBox(width: 6),
+      Text('(${(pct * 100).toStringAsFixed(0)}%)', style: TextStyle(color: Colors.grey[500], fontSize: 12)),
+    ]);
   }
 
   @override
   Widget build(BuildContext context) {
+    final dateStr = '${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}';
+    final isToday = _selectedDate.year == DateTime.now().year &&
+        _selectedDate.month == DateTime.now().month &&
+        _selectedDate.day == DateTime.now().day;
+
     return Scaffold(
       appBar: AppBar(
         title: Text('Riwayat Gosok'),
-        backgroundColor: const Color.fromARGB(255, 255, 255, 255),
         actions: [
-          // Today filter button
           TextButton.icon(
-            icon: Icon(
-              _showOnlyToday ? Icons.today : Icons.date_range,
-              color: const Color.fromARGB(255, 0, 0, 0),
-            ),
-            label: Text(
-              _showOnlyToday ? 'Hari Ini' : 'Semua',
-              style: TextStyle(color: const Color.fromARGB(255, 0, 0, 0)),
-            ),
-            onPressed: _toggleTodayFilter,
-          ),
-          // Date range picker button
-          TextButton.icon(
-            icon: Icon(Icons.calendar_month, color: const Color.fromARGB(255, 0, 0, 0)),
-            label: Text(
-              'Pilih Tanggal',
-              style: TextStyle(color: const Color.fromARGB(255, 0, 0, 0)),
-            ),
-            onPressed: () => _selectDateRange(context),
+            onPressed: _selectDate,
+            icon: const Icon(Icons.calendar_today, size: 18),
+            label: Text(isToday ? 'Hari Ini' : dateStr),
           ),
           IconButton(
-            icon: Icon(Icons.analytics),
+            icon: Icon(Icons.analytics_outlined),
             onPressed: _showStatistics,
-            tooltip: 'Tampilkan Statistik',
+          ),
+          IconButton(
+            icon: Icon(Icons.refresh),
+            onPressed: _loadOrders,
           ),
         ],
       ),
-      body: _isLoading
-          ? Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Padding(
-                  padding: EdgeInsets.all(16.0),
-                  child: TextField(
-                    controller: _searchController,
-                    decoration: InputDecoration(
-                      labelText: 'Cari nama pelanggan',
-                      border: OutlineInputBorder(),
-                      suffixIcon: Icon(Icons.search),
-                    ),
-                    onChanged: (value) => _filterOrders(),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(8.0),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8.0),
+                child: TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: 'Cari berdasarkan nama atau item...',
+                    prefixIcon: Icon(Icons.search),
+                    border: InputBorder.none,
                   ),
                 ),
-                if (_startDate != null && _endDate != null)
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16.0),
-                    child: Row(
-                      children: [
-                        Text('Filter: '),
-                        Text(
-                          '${_startDate!.day}/${_startDate!.month}/${_startDate!.year} - '
-                          '${_endDate!.day}/${_endDate!.month}/${_endDate!.year}',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ],
-                    ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: _isLoading
+                ? Center(child: CircularProgressIndicator())
+                : _filteredOrders.isEmpty
+              ? Center(
+                  child: Text(
+                    'Belum ada pesanan gosok',
+                    style: TextStyle(fontSize: 16, color: Colors.grey),
                   ),
-                Expanded(
-                  child: _filteredOrders.isEmpty
-                      ? Center(
-                          child: Text(
-                            'Tidak ada data',
-                            style: TextStyle(fontSize: 16, color: Colors.grey),
-                          ),
-                        )
-                      : ListView.builder(
-                          itemCount: _filteredOrders.length,
-                          itemBuilder: (context, index) {
-                            final order = _filteredOrders[index];
-                            return Card(
-                              margin: EdgeInsets.symmetric(
-                                horizontal: 16.0,
-                                vertical: 8.0,
-                              ),
-                              child: ListTile(
-                                title: Text(order.customerName),
-                                subtitle: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(_formatDateTime(order.orderDate)),
-                                    Text('Total: Rp${order.totalAmount}'),
-                                  ],
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    // Payment status
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
+                )
+              : ListView.builder(
+                  itemCount: _filteredOrders.length,
+                  padding: EdgeInsets.all(16),
+                  itemBuilder: (context, index) {
+                    final order = _filteredOrders[index];
+                    return Card(
+                      margin: EdgeInsets.only(bottom: 12),
+                      child: InkWell(
+                        onTap: () => _showOrderDetails(order),
+                        child: Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Icon(
-                                          order.isPaid ? Icons.payment : Icons.money_off,
-                                          color: order.isPaid ? Colors.green : Colors.orange,
-                                          size: 20,
+                                        Text(
+                                          order.customerName,
+                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
-                                        Checkbox(
-                                          value: order.isPaid,
-                                          onChanged: (value) => _updatePaymentStatus(order),
-                                        ),
-                                        ],
-                                      ),
-                                    // Completion status
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          order.status == 'completed' ? Icons.check_circle : Icons.pending,
-                                          color: order.status == 'completed' ? Colors.green : Colors.orange,
-                                          size: 20,
-                                        ),
-                                        Checkbox(
-                                          value: order.status == 'completed',
-                                          activeColor: Colors.green,
-                                          onChanged: (value) => _updateOrderStatus(order),
+                                        Text(
+                                          _formatDateTime(order.orderDate),
+                                          style: TextStyle(color: Colors.grey[600], fontSize: 14),
                                         ),
                                       ],
                                     ),
-                                    IconButton(
-                                      icon: Icon(Icons.info_outline),
-                                      onPressed: () => _showOrderDetails(order),
-                                    ),
-                                  ],
-                                ),
-                                onTap: () => _showOrderDetails(order),
+                                  ),
+                                  Column(
+                                    children: [
+                                      Container(
+                                        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: _getStatusColor(order.status).withValues(alpha: 0.1),
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          order.status,
+                                          style: TextStyle(
+                                            color: _getStatusColor(order.status),
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(height: 4),
+                                      Container(
+                                        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: order.isPaid 
+                                              ? Colors.green.withValues(alpha: 0.1)
+                                              : (order.paidAmount > 0 
+                                                  ? Colors.orange.withValues(alpha: 0.1) 
+                                                  : Colors.red.withValues(alpha: 0.1)),
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          order.isPaid 
+                                            ? 'Lunas' 
+                                            : (order.paidAmount > 0 ? 'Kurang ${formatRp(order.totalAmount - order.paidAmount)}' : 'Belum Bayar'),
+                                          style: TextStyle(
+                                            color: order.isPaid 
+                                                ? Colors.green 
+                                                : (order.paidAmount > 0 ? Colors.orange[800] : Colors.red),
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
-                            );
-                          },
+                              SizedBox(height: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${order.items.length} item:',
+                                    style: TextStyle(color: Colors.grey[600]),
+                                  ),
+                                  ...order.items.take(3).map((item) => Padding(
+                                    padding: EdgeInsets.only(left: 8, top: 4),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${item.quantity}x ${item.itemName}',
+                                          style: TextStyle(fontSize: 14, color: Colors.grey[800]),
+                                        ),
+                                        if (item.note?.isNotEmpty == true)
+                                          Text(
+                                            'Catatan: ${item.note}',
+                                            style: TextStyle(fontSize: 12, color: Colors.grey[600], fontStyle: FontStyle.italic),
+                                          ),
+                                      ],
+                                    ),
+                                  )),
+                                  if (order.items.length > 3)
+                                    Padding(
+                                      padding: EdgeInsets.only(left: 8, top: 4),
+                                      child: Text(
+                                        '... dan ${order.items.length - 3} item lainnya',
+                                        style: TextStyle(fontSize: 12, color: Colors.grey[600], fontStyle: FontStyle.italic),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              SizedBox(height: 4),
+                              Text(
+                                'Total: ${formatRp(order.totalAmount)}',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.green),
+                              ),
+                            ],
+                          ),
                         ),
+                      ),
+                    );
+                  },
                 ),
-              ],
-            ),
+          ),
+        ],
+      ),
     );
   }
 }

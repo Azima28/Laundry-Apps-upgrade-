@@ -87,6 +87,32 @@ class _PengeringContentState extends State<PengeringContent> {
     }
   }
 
+  /// Cek apakah semua kuota pengering untuk order ini sudah selesai.
+  /// Mengembalikan true jika remaining pengering == 0 setelah menghitung 1 yang baru saja dijalankan.
+  Future<bool> _isAllDryingDone(Order order) async {
+    final db = await _db.database;
+    final dryItems = order.items.where((it) {
+      String name = it.itemName.toLowerCase();
+      return it.machineType == 'pengering' || name.contains('kering') || name.contains('pengering') || name.contains('dry');
+    }).toList();
+
+    if (dryItems.isEmpty) return true;
+
+    int totalQty = dryItems.fold<int>(0, (s, it) => s + it.quantity);
+    final usageResult = await db.rawQuery(
+      '''
+      SELECT COUNT(*) as cnt 
+      FROM machine_usage_history muh 
+      LEFT JOIN machines m ON muh.machine_id = m.id
+      WHERE muh.order_id = ? AND muh.status = 'Success' AND (m.machine_type = 'pengering' OR muh.machine_name LIKE '%pengering%' OR muh.machine_name LIKE '%dry%')
+      ''',
+      [order.id],
+    );
+    int usedQty = usageResult.isNotEmpty ? (usageResult[0]['cnt'] as int) : 0;
+    // usedQty sudah termasuk record yang baru saja diinsert sebelum fungsi ini dipanggil
+    return usedQty >= totalQty;
+  }
+
   Future<void> _loadActiveOrders() async {
     setState(() => _isLoading = true);
     try {
@@ -96,13 +122,9 @@ class _PengeringContentState extends State<PengeringContent> {
 
       final List<Order> washingOrders = orders.where((order) {
         final items = order.items;
-        final hasIroningOnly = items.every(
-          (item) => (item.note ?? '').toLowerCase().contains('kg'),
-        );
-        if (hasIroningOnly) return false;
-        // Check itemId == 2 (Dryer / Pengering Machine)
-        // Exclude already completed orders from active list
-        return items.any((item) => item.itemId == 2) &&
+        // Check if order has any item with machineType 'pengering'
+        // Exclude completed orders
+        return items.any((item) => item.machineType == 'pengering') &&
             order.status.toLowerCase() != 'completed';
       }).toList();
 
@@ -113,8 +135,35 @@ class _PengeringContentState extends State<PengeringContent> {
         return da.compareTo(db);
       });
 
+      final List<Order> expandedOrders = [];
+      final db = await _db.database;
+      for (final order in washingOrders) {
+        final dryItems = order.items.where((it) {
+          String name = it.itemName.toLowerCase();
+          return it.machineType == 'pengering' || name.contains('kering') || name.contains('pengering') || name.contains('dry');
+        }).toList();
+
+        if (dryItems.isNotEmpty) {
+          int totalQty = dryItems.fold<int>(0, (s, it) => s + it.quantity);
+          final usageResult = await db.rawQuery(
+            '''
+            SELECT COUNT(*) as cnt 
+            FROM machine_usage_history muh 
+            LEFT JOIN machines m ON muh.machine_id = m.id
+            WHERE muh.order_id = ? AND muh.status = 'Success' AND (m.machine_type = 'pengering' OR muh.machine_name LIKE '%pengering%' OR muh.machine_name LIKE '%dry%')
+            ''',
+            [order.id],
+          );
+          int usedQty = usageResult.isNotEmpty ? (usageResult[0]['cnt'] as int) : 0;
+          int remainingQty = (totalQty - usedQty).clamp(0, 999999);
+          for (int i = 0; i < remainingQty; i++) {
+            expandedOrders.add(order);
+          }
+        }
+      }
+
       setState(() {
-        _activeOrders = washingOrders;
+        _activeOrders = expandedOrders;
       });
     } catch (e) {
       setState(() => _activeOrders = []);
@@ -219,12 +268,12 @@ class _PengeringContentState extends State<PengeringContent> {
                             }).toList()
                           : List.generate(widget.items, (index) {
                               return _buildMachineTile(
-                                'Mesin 0${index + 1}',
+                                'Pengering 0${index + 1}',
                                 index + 1,
                                 () => _confirmAndAssign(
                                   order,
                                   index + 1,
-                                  'Mesin 0${index + 1}',
+                                  'Pengering 0${index + 1}',
                                 ),
                               );
                             }),
@@ -350,6 +399,44 @@ class _PengeringContentState extends State<PengeringContent> {
     int machineId,
     String machineName,
   ) async {
+    // Check bypass mode: skip all dialogs and delays
+    final prefs = await SharedPreferences.getInstance();
+    final bypassMode = prefs.getBool('bypass_mode') ?? false;
+
+    if (bypassMode) {
+      if (!mounted) return;
+      Navigator.of(context).pop(); // Close bottom sheet
+
+      final machine = _machines.firstWhere(
+        (m) => (m.id ?? 0) == machineId,
+        orElse: () => MachineModel(
+          id: machineId, name: machineName, url: '', key: '', createdAt: DateTime.now(),
+        ),
+      );
+
+      final machineFinalName = machine.name.isNotEmpty ? machine.name : 'Pengering $machineId';
+
+      // Record usage directly
+      final now = DateTime.now();
+      if (machine.id != null && order.id != null) {
+        await _db.recordMachineUsage(
+          orderId: order.id!,
+          machineId: machine.id!,
+          machineName: machineFinalName,
+          customerName: order.customerName,
+          startedAt: now,
+          status: 'Success',
+        );
+        // Hanya assign jika SEMUA kuota pengering sudah selesai
+        if (await _isAllDryingDone(order)) {
+          await _db.assignMachineToOrder(order.id!, machine.id!, now);
+        }
+      }
+
+      if (mounted) await _loadActiveOrders();
+      return;
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -391,8 +478,8 @@ class _PengeringContentState extends State<PengeringContent> {
     final machine = _machines.firstWhere(
       (m) => (m.id ?? 0) == machineNumber,
       orElse: () => MachineModel(
-        id: null,
-        name: '',
+        id: machineNumber,
+        name: 'Pengering $machineNumber',
         url: '',
         key: '',
         createdAt: DateTime.now(),
@@ -405,20 +492,6 @@ class _PengeringContentState extends State<PengeringContent> {
 
     if (bypassMode) {
       // Bypass mode: skip URL call, directly handle as successful
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Mode Bypass: Mesin ${machine.name.isNotEmpty ? machine.name : 'Pengering $machineNumber'} diaktifkan (tanpa koneksi)',
-          ),
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: Colors.orange,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
-          margin: const EdgeInsets.all(16),
-        ),
-      );
-
       // Record usage directly without HTTP call
       final now = DateTime.now();
       final machineName = machine.name.isNotEmpty
@@ -434,8 +507,10 @@ class _PengeringContentState extends State<PengeringContent> {
           startedAt: now,
           status: 'Success',
         );
-        await _db.assignMachineToOrder(order.id!, machine.id!, now);
-        await _orderRepo.updateOrderStatus(order.id!, 'Completed');
+        // Hanya assign jika SEMUA kuota pengering sudah selesai
+        if (await _isAllDryingDone(order)) {
+          await _db.assignMachineToOrder(order.id!, machine.id!, now);
+        }
       }
 
       Globals.showSuccessSnackBar(
@@ -451,15 +526,6 @@ class _PengeringContentState extends State<PengeringContent> {
       }
       return;
     }
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Menghubungkan ke Mesin $machineNumber...'),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        margin: const EdgeInsets.all(16),
-      ),
-    );
 
     // Cek apakah mesin memiliki URL untuk dipanggil (integrasi IoT)
     String endpoint = '';
@@ -492,6 +558,30 @@ class _PengeringContentState extends State<PengeringContent> {
         'Calling machine endpoint: $endpoint',
       ); // Debug log for verification
       _callMachineEndpoint(endpoint, order, machineNumber, machine);
+    } else {
+      // Jika tidak ada endpoint URL, langsung anggap berhasil dan lanjutkan (Manual/Simulasi)
+      final now = DateTime.now();
+      final machineName = machine.name.isNotEmpty ? machine.name : 'Pengering $machineNumber';
+      
+      if (machine.id != null && order.id != null) {
+        await _db.recordMachineUsage(
+          orderId: order.id!,
+          machineId: machine.id!,
+          machineName: machineName,
+          customerName: order.customerName,
+          startedAt: now,
+          status: 'Success',
+        );
+        // Hanya assign jika SEMUA kuota pengering sudah selesai
+        if (await _isAllDryingDone(order)) {
+          await _db.assignMachineToOrder(order.id!, machine.id!, now);
+        }
+      }
+
+      Globals.showSuccessSnackBar('Berhasil diasosiasikan secara manual!');
+      if (mounted) {
+        await _loadActiveOrders();
+      }
     }
   }
 
@@ -544,8 +634,10 @@ class _PengeringContentState extends State<PengeringContent> {
             'Mesin ${machine.name} berhasil dinyalakan!',
           );
           if (order.id != null && (machine.id ?? 0) != 0) {
-            await _db.assignMachineToOrder(order.id!, machine.id!, now);
-            await _orderRepo.updateOrderStatus(order.id!, 'Completed');
+            // Hanya assign jika SEMUA kuota pengering sudah selesai
+            if (await _isAllDryingDone(order)) {
+              await _db.assignMachineToOrder(order.id!, machine.id!, now);
+            }
             if (mounted) {
               await _loadActiveOrders();
             }
@@ -825,7 +917,7 @@ class _PengeringContentState extends State<PengeringContent> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            order.customerName,
+                            '${order.customerName} (#${order.id})',
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,
@@ -844,10 +936,11 @@ class _PengeringContentState extends State<PengeringContent> {
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                '${order.items.length} Item',
+                                '${order.items.map((e) => "${e.itemName}(${e.machineType ?? 'none'}) x${e.quantity}").join(', ')}',
                                 style: TextStyle(
-                                  color: Colors.grey[500],
-                                  fontSize: 13,
+                                  color: Colors.grey[600],
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                               const SizedBox(width: 12),

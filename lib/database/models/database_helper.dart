@@ -8,7 +8,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
   static Database? _database;
   static const int _databaseVersion =
-      16; // bumped: added status to machine_usage_history
+      18; // bumped: added duration_days to transactions
 
   DatabaseHelper._init();
 
@@ -39,8 +39,73 @@ class DatabaseHelper {
         await _ensureOrderAssignmentColumns(db);
         await _ensureMachineUsageHistoryTable(db);
         await _ensurePendingNotificationsTable(db);
+        await _ensurePaidAmountColumn(db);
+        await _ensureCustomerPhoneColumn(db);
+        await _ensureCustomersTable(db);
+        await _ensureExpensesTable(db);
+        await _ensureDurationDaysColumn(db);
+        await _migrateExistingItems(db);
+        await _ensureIndexes(db);
       },
     );
+  }
+
+  Future<void> _migrateExistingItems(Database db) async {
+    try {
+      // Set 'cuci' for items with 'cuci' or 'wash' in their name
+      await db.execute('''
+        UPDATE transactions 
+        SET machine_type = 'cuci', machine_id = 1 
+        WHERE (nama LIKE '%cuci%' OR nama LIKE '%wash%') AND machine_type IS NULL
+      ''');
+      // Set 'pengering' for items with 'kering', 'pengering', or 'dry' in their name
+      await db.execute('''
+        UPDATE transactions 
+        SET machine_type = 'pengering', machine_id = 2 
+        WHERE (nama LIKE '%kering%' OR nama LIKE '%pengering%' OR nama LIKE '%dry%') AND machine_type IS NULL
+      ''');
+      // Fix machine_type for pengering machines that got 'cuci' by default
+      await db.execute('''
+        UPDATE machines 
+        SET machine_type = 'pengering' 
+        WHERE (name LIKE '%kering%' OR name LIKE '%pengering%' OR name LIKE '%dry%') AND machine_type = 'cuci'
+      ''');
+
+      // Clean up incorrect machine_type values from older migrations
+      await db.execute('''
+        UPDATE transactions 
+        SET machine_type = NULL, machine_id = NULL 
+        WHERE machine_type = 'cuci' 
+          AND nama NOT LIKE '%cuci%' 
+          AND nama NOT LIKE '%wash%' 
+          AND nama NOT LIKE '%basah%'
+      ''');
+      await db.execute('''
+        UPDATE transactions 
+        SET machine_type = NULL, machine_id = NULL 
+        WHERE machine_type = 'pengering' 
+          AND nama NOT LIKE '%kering%' 
+          AND nama NOT LIKE '%pengering%' 
+          AND nama NOT LIKE '%dry%'
+          AND nama NOT LIKE '%jemur%'
+      ''');
+    } catch (e) {
+      print('Error migrating items: $e');
+    }
+  }
+
+  Future<void> _ensureIndexes(Database db) async {
+    try {
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(order_date);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions(type);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_mtype ON transactions(machine_type);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_usage_order ON machine_usage_history(order_id);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_usage_started ON machine_usage_history(started_at);');
+    } catch (e) {
+      print('Error ensuring indexes: $e');
+    }
   }
 
   Future<void> _ensurePendingNotificationsTable(Database db) async {
@@ -88,6 +153,72 @@ class DatabaseHelper {
     }
   }
 
+  Future<void> _ensurePaidAmountColumn(Database db) async {
+    try {
+      final List<Map<String, dynamic>> info = await db.rawQuery(
+        "PRAGMA table_info(orders)",
+      );
+      final existing = info.map((r) => r['name'] as String).toSet();
+
+      if (!existing.contains('paid_amount')) {
+        await db.execute(
+          "ALTER TABLE orders ADD COLUMN paid_amount INTEGER NOT NULL DEFAULT 0",
+        );
+      }
+    } catch (e) {
+      print('Error ensuring paid_amount column: $e');
+    }
+  }
+
+  Future<void> _ensureCustomerPhoneColumn(Database db) async {
+    try {
+      final List<Map<String, dynamic>> info = await db.rawQuery(
+        "PRAGMA table_info(orders)",
+      );
+      final existing = info.map((r) => r['name'] as String).toSet();
+
+      if (!existing.contains('customer_phone')) {
+        await db.execute(
+          "ALTER TABLE orders ADD COLUMN customer_phone TEXT",
+        );
+      }
+    } catch (e) {
+      print('Error ensuring customer_phone column: $e');
+    }
+  }
+
+  Future<void> _ensureCustomersTable(Database db) async {
+    try {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS customers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          phone TEXT NOT NULL,
+          address TEXT,
+          created_at TEXT NOT NULL
+        )
+      ''');
+    } catch (e) {
+      print('Error ensuring customers table: $e');
+    }
+  }
+
+  Future<void> _ensureExpensesTable(Database db) async {
+    try {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS expenses (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          amount INTEGER NOT NULL,
+          date TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )
+      ''');
+    } catch (e) {
+      print('Error ensuring expenses table: $e');
+    }
+  }
+
   Future<void> _createDB(Database db, int version) async {
     await db.execute('''
       CREATE TABLE transactions (
@@ -101,6 +232,7 @@ class DatabaseHelper {
         machine_id INTEGER,
         parent_id INTEGER,
         is_used INTEGER NOT NULL DEFAULT 0,
+        duration_days INTEGER,
         created_at TEXT NOT NULL,
         FOREIGN KEY (parent_id) REFERENCES transactions (id)
       )
@@ -115,6 +247,7 @@ class DatabaseHelper {
         status TEXT NOT NULL,
         user_id INTEGER NOT NULL,
         is_paid INTEGER NOT NULL DEFAULT 0,
+        paid_amount INTEGER NOT NULL DEFAULT 0,
         payment_method TEXT NOT NULL DEFAULT 'cash',
         qris_url TEXT,
         qris_id TEXT,
@@ -181,6 +314,26 @@ class DatabaseHelper {
         id INTEGER PRIMARY KEY,
         title TEXT NOT NULL,
         body TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE customers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        address TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        date TEXT NOT NULL,
         created_at TEXT NOT NULL
       )
     ''');
@@ -276,11 +429,13 @@ class DatabaseHelper {
       // Insert the order first
       orderId = await txn.insert('orders', {
         'customer_name': order.customerName,
+        'customer_phone': order.customerPhone,
         'order_date': order.orderDate.toIso8601String(),
         'total_amount': order.totalAmount,
         'status': order.status,
         'user_id': order.userId,
         'is_paid': order.isPaid ? 1 : 0,
+        'paid_amount': order.paidAmount,
         'payment_method': order.paymentMethod,
         'qris_url': order.qrisUrl,
         'qris_id': order.qrisId,
@@ -314,11 +469,36 @@ class DatabaseHelper {
 
     return Future.wait(
       orderMaps.map((orderMap) async {
-        final List<Map<String, dynamic>> itemMaps = await db.query(
-          'order_items',
-          where: 'order_id = ?',
-          whereArgs: [orderMap['id']],
-        );
+        final List<Map<String, dynamic>> itemMaps = await db.rawQuery('''
+          SELECT oi.*, t.machine_type 
+          FROM order_items oi 
+          LEFT JOIN transactions t ON oi.item_id = t.id 
+          WHERE oi.order_id = ?
+        ''', [orderMap['id']]);
+
+        final items = itemMaps.map((item) => OrderItem.fromMap(item)).toList();
+        return Order.fromMap(orderMap, items);
+      }),
+    );
+  }
+
+  Future<List<Order>> getOrdersByDate(String date) async {
+    final db = await database;
+    final List<Map<String, dynamic>> orderMaps = await db.query(
+      'orders',
+      where: "order_date LIKE ?",
+      whereArgs: ['$date%'],
+      orderBy: 'order_date DESC',
+    );
+
+    return Future.wait(
+      orderMaps.map((orderMap) async {
+        final List<Map<String, dynamic>> itemMaps = await db.rawQuery('''
+          SELECT oi.*, t.machine_type 
+          FROM order_items oi 
+          LEFT JOIN transactions t ON oi.item_id = t.id 
+          WHERE oi.order_id = ?
+        ''', [orderMap['id']]);
 
         final items = itemMaps.map((item) => OrderItem.fromMap(item)).toList();
         return Order.fromMap(orderMap, items);
@@ -336,11 +516,12 @@ class DatabaseHelper {
 
     if (orderMaps.isEmpty) return null;
 
-    final List<Map<String, dynamic>> itemMaps = await db.query(
-      'order_items',
-      where: 'order_id = ?',
-      whereArgs: [id],
-    );
+    final List<Map<String, dynamic>> itemMaps = await db.rawQuery('''
+      SELECT oi.*, t.machine_type 
+      FROM order_items oi 
+      LEFT JOIN transactions t ON oi.item_id = t.id 
+      WHERE oi.order_id = ?
+    ''', [id]);
 
     final items = itemMaps.map((item) => OrderItem.fromMap(item)).toList();
     return Order.fromMap(orderMaps.first, items);
@@ -368,11 +549,13 @@ class DatabaseHelper {
         'orders',
         {
           'customer_name': order.customerName,
+          'customer_phone': order.customerPhone,
           'order_date': order.orderDate.toIso8601String(),
           'total_amount': order.totalAmount,
           'status': order.status,
           'user_id': order.userId,
           'is_paid': order.isPaid ? 1 : 0,
+          'paid_amount': order.paidAmount,
           'payment_method': order.paymentMethod,
           'qris_url': order.qrisUrl,
           'qris_id': order.qrisId,
@@ -464,7 +647,9 @@ class DatabaseHelper {
   Future<int> deleteOrder(int id) async {
     final db = await database;
     await db.transaction((txn) async {
-      // Delete order items first (due to foreign key constraint)
+      // Delete machine usage history first
+      await txn.delete('machine_usage_history', where: 'order_id = ?', whereArgs: [id]);
+      // Delete order items (due to foreign key constraint)
       await txn.delete('order_items', where: 'order_id = ?', whereArgs: [id]);
       // Then delete the order
       await txn.delete('orders', where: 'id = ?', whereArgs: [id]);
@@ -477,17 +662,7 @@ class DatabaseHelper {
     int machineId,
     DateTime startedAt,
   ) async {
-    final db = await database;
-    return await db.update(
-      'orders',
-      {
-        'assigned_machine_id': machineId,
-        'machine_started_at': startedAt.toIso8601String(),
-        'status': 'Proses',
-      },
-      where: 'id = ?',
-      whereArgs: [orderId],
-    );
+    return await updateOrderMachineAssignment(orderId, machineId, startedAt);
   }
 
   // New simplified method: hanya update machine assignment dan status
@@ -497,16 +672,29 @@ class DatabaseHelper {
     DateTime startedAt,
   ) async {
     final db = await database;
-    return await db.update(
-      'orders',
-      {
-        'assigned_machine_id': machineId,
-        'machine_started_at': startedAt.toIso8601String(),
-        'status': 'Proses',
-      },
-      where: 'id = ?',
-      whereArgs: [orderId],
-    );
+    await db.transaction((txn) async {
+      // 1. Mark any previous order on this machine as 'Finished'
+      // Only if it's not the same order and not already completed
+      await txn.update(
+        'orders',
+        {'status': 'Finished'},
+        where: 'assigned_machine_id = ? AND status != ? AND id != ?',
+        whereArgs: [machineId, 'Completed', orderId],
+      );
+
+      // 2. Assign the new order to the machine
+      await txn.update(
+        'orders',
+        {
+          'assigned_machine_id': machineId,
+          'machine_started_at': startedAt.toIso8601String(),
+          'status': 'Proses',
+        },
+        where: 'id = ?',
+        whereArgs: [orderId],
+      );
+    });
+    return 1;
   }
 
   // Decrease quantity for an order_items row by `amount`.
@@ -595,15 +783,39 @@ class DatabaseHelper {
     );
   }
 
-  // Get all machine usage history
-  Future<List<Map<String, dynamic>>> getMachineUsageHistory() async {
+  // Get machine usage history with optional type filter
+  Future<List<Map<String, dynamic>>> getMachineUsageHistory({String? type}) async {
     final db = await database;
+    if (type != null) {
+      return await db.rawQuery('''
+        SELECT h.*, m.machine_type 
+        FROM machine_usage_history h
+        JOIN machines m ON h.machine_id = m.id
+        WHERE m.machine_type = ?
+        ORDER BY h.started_at DESC
+      ''', [type]);
+    }
     return await db.query('machine_usage_history', orderBy: 'started_at DESC');
   }
 
   Future<void> close() async {
     final db = await database;
     db.close();
+  }
+
+  Future<void> _ensureDurationDaysColumn(Database db) async {
+    try {
+      final List<Map<String, dynamic>> columns =
+          await db.rawQuery('PRAGMA table_info(transactions)');
+      final bool hasDuration =
+          columns.any((column) => column['name'] == 'duration_days');
+
+      if (!hasDuration) {
+        await db.execute('ALTER TABLE transactions ADD COLUMN duration_days INTEGER');
+      }
+    } catch (e) {
+      print('Error ensuring duration_days column: $e');
+    }
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -791,5 +1003,73 @@ class DatabaseHelper {
   Future<int> deleteMachine(int id) async {
     final db = await database;
     return await db.delete('machines', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // --- Customer Methods ---
+  Future<int> insertCustomer(Map<String, dynamic> customer) async {
+    final db = await database;
+    return await db.insert('customers', customer);
+  }
+
+  Future<List<Map<String, dynamic>>> getAllCustomers() async {
+    final db = await database;
+    return await db.query('customers', orderBy: 'name ASC');
+  }
+
+  Future<int> updateCustomer(Map<String, dynamic> customer) async {
+    final db = await database;
+    return await db.update(
+      'customers',
+      customer,
+      where: 'id = ?',
+      whereArgs: [customer['id']],
+    );
+  }
+
+  Future<int> deleteCustomer(int id) async {
+    final db = await database;
+    return await db.delete('customers', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<Map<String, dynamic>?> getCustomer(int id) async {
+    final db = await database;
+    final List<Map<String, dynamic>> maps = await db.query(
+      'customers',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (maps.isEmpty) return null;
+    return maps.first;
+  }
+
+  Future<bool> checkIfCustomerPhoneExists(String phone) async {
+    final db = await database;
+    final List<Map<String, dynamic>> maps = await db.query(
+      'customers',
+      where: 'phone = ?',
+      whereArgs: [phone],
+    );
+    return maps.isNotEmpty;
+  }
+
+  // --- Expenses Methods ---
+  Future<int> insertExpense(Map<String, dynamic> expense) async {
+    final db = await database;
+    return await db.insert('expenses', expense);
+  }
+
+  Future<List<Map<String, dynamic>>> getExpensesByDate(String date) async {
+    final db = await database;
+    return await db.query(
+      'expenses',
+      where: 'date = ?',
+      whereArgs: [date],
+      orderBy: 'id DESC'
+    );
+  }
+
+  Future<int> deleteExpense(int id) async {
+    final db = await database;
+    return await db.delete('expenses', where: 'id = ?', whereArgs: [id]);
   }
 }
