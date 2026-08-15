@@ -245,6 +245,13 @@ class _DashboardPageState extends State<DashboardPage> {
                   ],
                 ),
               ),
+              const SizedBox(height: 10),
+              _buildCompactTile(
+                title: 'Restock Barang (Staff)',
+                icon: Icons.inventory_rounded,
+                color: Colors.orange,
+                onTap: () => _navigate(context, '/restock'),
+              ),
               
               if (widget.user?.role == 'admin') ...[
                 const SizedBox(height: 28),

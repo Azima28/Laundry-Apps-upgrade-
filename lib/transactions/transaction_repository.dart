@@ -108,4 +108,18 @@ class TransactionRepository {
       return false;
     }
   }
+
+  Future<bool> increaseStock(int id, int quantity) async {
+    try {
+      final db = await _databaseHelper.database;
+      final rowsAffected = await db.rawUpdate(
+        'UPDATE transactions SET stock = stock + ? WHERE id = ?',
+        [quantity, id],
+      );
+      return rowsAffected > 0;
+    } catch (e) {
+      print('Error increasing stock: $e');
+      return false;
+    }
+  }
 }

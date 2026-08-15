@@ -6,6 +6,7 @@ import 'screens/orders/pesan.dart';
 import 'screens/orders/tambah_item.dart';
 import 'screens/orders/tambah_item_gosok.dart';
 import 'screens/orders/pesan_gosok.dart';
+import 'screens/orders/restock_screen.dart';
 import 'screens/history/history.dart';
 import 'screens/history/history_gosok.dart';
 import 'screens/history/history_mesin_cuci.dart';
@@ -202,6 +203,7 @@ class MyApp extends StatelessWidget {
         '/hubungi_pelanggan': (context) => const HubungiPelangganScreen(),
         '/pengeluaran': (context) => const PengeluaranScreen(),
         '/global_history': (context) => const GlobalHistoryScreen(),
+        '/restock': (context) => const RestockScreen(),
       },
     );
   }

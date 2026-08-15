@@ -10,6 +10,7 @@ class TransactionModel {
   final int harga;
   final int? stock;
   final bool isUnlimitedStock;
+  final bool isStaffRestockable;
   final TransactionType type;
   final String? machineType; // 'cuci' or 'pengering' or null
   final int? machineId;
@@ -24,6 +25,7 @@ class TransactionModel {
     required this.harga,
     this.stock,
     this.isUnlimitedStock = false,
+    this.isStaffRestockable = false,
     this.type = TransactionType.item,
     this.machineType,
     this.machineId,
@@ -40,6 +42,7 @@ class TransactionModel {
       'harga': harga,
       'stock': stock,
       'is_unlimited_stock': isUnlimitedStock ? 1 : 0,
+      'is_staff_restockable': isStaffRestockable ? 1 : 0,
       'type': type.index,
       'machine_type': machineType,
       'machine_id': machineId,
@@ -57,6 +60,7 @@ class TransactionModel {
       harga: map['harga'],
       stock: map['stock'],
       isUnlimitedStock: map['is_unlimited_stock'] == 1,
+      isStaffRestockable: map['is_staff_restockable'] == 1,
       type: TransactionType.values[map['type'] ?? 0],
       machineType: map['machine_type'],
       machineId: map['machine_id'],
@@ -73,6 +77,7 @@ class TransactionModel {
     int? harga,
     int? stock,
     bool? isUnlimitedStock,
+    bool? isStaffRestockable,
     TransactionType? type,
     String? machineType,
     int? machineId,
@@ -87,6 +92,7 @@ class TransactionModel {
       harga: harga ?? this.harga,
       stock: stock ?? this.stock,
       isUnlimitedStock: isUnlimitedStock ?? this.isUnlimitedStock,
+      isStaffRestockable: isStaffRestockable ?? this.isStaffRestockable,
       type: type ?? this.type,
       machineType: machineType ?? this.machineType,
       machineId: machineId ?? this.machineId,

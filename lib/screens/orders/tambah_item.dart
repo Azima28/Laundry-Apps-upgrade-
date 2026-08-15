@@ -15,6 +15,7 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
   final TransactionRepository _repository = TransactionRepository();
   List<TransactionModel> _items = [];
   bool _isUnlimitedStock = false;
+  bool _isStaffRestockable = false;
   // machine fields
   String? _machineType; // 'cuci' or 'pengering' or null
   int? _machineId; // 1 == 0001 (cuci), 2 == 0002 (pengering)
@@ -90,6 +91,7 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
       harga: harga,
       stock: stock,
       isUnlimitedStock: _isUnlimitedStock,
+      isStaffRestockable: _isStaffRestockable,
       machineType: _machineType,
       machineId: _machineId,
       type: TransactionType.item,
@@ -104,6 +106,7 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
       _stockController.clear();
       setState(() {
         _isUnlimitedStock = false;
+        _isStaffRestockable = false;
         _machineType = null;
         _machineId = null;
       });
@@ -115,6 +118,22 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal menambahkan item')),
+      );
+    }
+  }
+
+  Future<void> _toggleStaffRestockable(TransactionModel item) async {
+    final success = await _repository.updateTransaction(
+      item.copyWith(isStaffRestockable: !item.isStaffRestockable),
+    );
+    if (success) {
+      _loadItems();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Akses restock staff "${item.nama}" diperbarui')),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memperbarui akses restock staff')),
       );
     }
   }
@@ -279,11 +298,24 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
                       _isUnlimitedStock = value ?? false;
                       if (_isUnlimitedStock) {
                         _stockController.clear();
+                        _isStaffRestockable = false;
                       }
                     });
                   },
                 ),
                 Text('Stok Unlimited'),
+                if (!_isUnlimitedStock) ...[
+                  const SizedBox(width: 16),
+                  Checkbox(
+                    value: _isStaffRestockable,
+                    onChanged: (value) {
+                      setState(() {
+                        _isStaffRestockable = value ?? false;
+                      });
+                    },
+                  ),
+                  const Text('Izinkan Staff Restock'),
+                ],
               ],
             ),
             if (!_isUnlimitedStock) ...[
@@ -325,14 +357,33 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text('Harga: ${formatRp(item.harga)}'),
-                            Text(
-                              'Stok: ${item.isUnlimitedStock ? "Unlimited" : (item.stock ?? 0)}',
-                              style: TextStyle(
-                                color: item.isUnlimitedStock || (item.stock ?? 0) > 0
-                                  ? Colors.green
-                                  : Colors.red,
-                                fontWeight: FontWeight.bold,
-                              ),
+                            Row(
+                              children: [
+                                Text(
+                                  'Stok: ${item.isUnlimitedStock ? "Unlimited" : (item.stock ?? 0)}',
+                                  style: TextStyle(
+                                    color: item.isUnlimitedStock || (item.stock ?? 0) > 0
+                                      ? Colors.green
+                                      : Colors.red,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                if (!item.isUnlimitedStock && item.isStaffRestockable) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.orange.shade50,
+                                      border: Border.all(color: Colors.orange.shade300),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'Staff Restockable',
+                                      style: TextStyle(fontSize: 10, color: Colors.orange.shade800, fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                             if (item.machineType != null)
                               Padding(
@@ -344,11 +395,20 @@ class _TambahItemScreenState extends State<TambahItemScreen> {
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (!item.isUnlimitedStock)
+                            if (!item.isUnlimitedStock) ...[
+                              IconButton(
+                                icon: Icon(
+                                  item.isStaffRestockable ? Icons.verified_user : Icons.gpp_maybe,
+                                  color: item.isStaffRestockable ? Colors.orange : Colors.grey,
+                                ),
+                                tooltip: item.isStaffRestockable ? 'Nonaktifkan Restock Staff' : 'Izinkan Restock Staff',
+                                onPressed: () => _toggleStaffRestockable(item),
+                              ),
                               IconButton(
                                 icon: Icon(Icons.inventory, color: Colors.indigo),
                                 onPressed: () => _updateStock(item),
                               ),
+                            ],
                             IconButton(
                               icon: Icon(Icons.delete, color: Colors.red),
                               onPressed: () async {

@@ -44,6 +44,7 @@ class DatabaseHelper {
         await _ensureCustomersTable(db);
         await _ensureExpensesTable(db);
         await _ensureDurationDaysColumn(db);
+        await _ensureStaffRestockableColumn(db);
         await _migrateExistingItems(db);
         await _ensureIndexes(db);
       },
@@ -227,6 +228,7 @@ class DatabaseHelper {
         harga INTEGER NOT NULL,
         stock INTEGER,
         is_unlimited_stock INTEGER NOT NULL DEFAULT 0,
+        is_staff_restockable INTEGER NOT NULL DEFAULT 0,
         type INTEGER NOT NULL DEFAULT 0,
         machine_type TEXT,
         machine_id INTEGER,
@@ -815,6 +817,21 @@ class DatabaseHelper {
       }
     } catch (e) {
       print('Error ensuring duration_days column: $e');
+    }
+  }
+
+  Future<void> _ensureStaffRestockableColumn(Database db) async {
+    try {
+      final List<Map<String, dynamic>> columns =
+          await db.rawQuery('PRAGMA table_info(transactions)');
+      final bool hasCol =
+          columns.any((column) => column['name'] == 'is_staff_restockable');
+
+      if (!hasCol) {
+        await db.execute('ALTER TABLE transactions ADD COLUMN is_staff_restockable INTEGER NOT NULL DEFAULT 0');
+      }
+    } catch (e) {
+      print('Error ensuring is_staff_restockable column: $e');
     }
   }
 
