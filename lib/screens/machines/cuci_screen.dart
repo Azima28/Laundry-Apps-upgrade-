@@ -2,27 +2,31 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 import 'dart:async';
+
 import '../../services/machine_status_service.dart';
-// Pastikan import di bawah ini sesuai dengan struktur folder Anda
 import '../../transactions/order_repository.dart';
 import '../../utils/globals.dart';
 import '../../database/models/order_model.dart';
 import '../../database/models/database_helper.dart';
 import '../../database/models/machine_model.dart';
 import '../../services/notification_service.dart';
+import '../../utils/app_colors.dart';
+import '../../utils/responsive.dart';
 
 class CuciScreen extends StatelessWidget {
   final int items;
   final String title;
 
-  const CuciScreen({Key? key, this.items = 5, this.title = 'Status Mesin Cuci'})
-    : super(key: key);
+  const CuciScreen({
+    super.key,
+    this.items = 5,
+    this.title = 'Status Mesin Cuci',
+  });
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      // Background sedikit off-white agar card lebih pop-up
-      backgroundColor: const Color(0xFFF5F7FA),
+      backgroundColor: AppColors.background,
       body: CuciContent(items: items, title: title),
     );
   }
@@ -33,10 +37,10 @@ class CuciContent extends StatefulWidget {
   final String title;
 
   const CuciContent({
-    Key? key,
+    super.key,
     this.items = 5,
     this.title = 'Status Mesin Cuci',
-  }) : super(key: key);
+  });
 
   @override
   State<CuciContent> createState() => _CuciContentState();
@@ -48,21 +52,12 @@ class _CuciContentState extends State<CuciContent> {
   List<Map<String, dynamic>> _activeOrders = [];
   List<MachineModel> _machines = [];
   bool _isLoading = true;
-  // Global activation tracking via MachineStatusService
-
-  // Palet Warna Friendly
-  final Color primaryColor = const Color(0xFF4E80EE); // Biru yang lebih cerah
-  final Color secondaryColor = const Color(0xFF7CA0F3);
-  final Color accentColor = const Color(
-    0xFFFF9F43,
-  ); // Oranye soft untuk highlight
 
   @override
   void initState() {
     super.initState();
     _loadActiveOrders();
     _loadMachines();
-    // listen for global updates
     MachineStatusService.instance.updates.addListener(_onServiceUpdate);
   }
 
@@ -79,13 +74,15 @@ class _CuciContentState extends State<CuciContent> {
 
   Future<void> _loadMachines() async {
     try {
-      // Pastikan type 'cuci' sesuai dengan data di DB Anda
       final items = await _db.getAllMachines(type: 'cuci');
       final ordered = await _applySavedOrder(items);
-      setState(() => _machines = ordered);
-    } catch (e) {
-      // Handle error loading machines
-      setState(() => _machines = []);
+      if (mounted) {
+        setState(() => _machines = ordered);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _machines = []);
+      }
     }
   }
 
@@ -109,18 +106,16 @@ class _CuciContentState extends State<CuciContent> {
   }
 
   Future<void> _loadActiveOrders() async {
-    setState(() => _isLoading = true);
+    if (mounted) {
+      setState(() => _isLoading = true);
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final userId = prefs.getInt('user_id');
-      // Ambil semua pesanan
       final orders = await _orderRepo.getAllOrders(userId: userId);
 
       final List<Order> washingOrders = orders.where((order) {
         final items = order.items;
-        // Cek jika pesanan memiliki item dengan tipe mesin 'cuci' dan belum Selesai
-        // TIDAK pakai filter assignedMachineId karena field ini bisa diset oleh pengering
-        // Visibilitas ditentukan oleh remainingQty di bawah
         return items.any((item) => item.machineType == 'cuci') &&
             order.status.toLowerCase() != 'completed';
       }).toList();
@@ -128,149 +123,287 @@ class _CuciContentState extends State<CuciContent> {
       washingOrders.sort((a, b) {
         DateTime da = _parseOrderDate(a.orderDate);
         DateTime db = _parseOrderDate(b.orderDate);
-        // Sort ascending so the oldest order is at the top (antrian)
         return da.compareTo(db);
       });
 
-      // Expand orders: menampilkan qty berdasarkan sisa yang belum di-run
       final List<Map<String, dynamic>> expanded = [];
-      final db = await _db.database; // Get database instance
+      final db = await _db.database;
       for (final order in washingOrders) {
-        final washingItems = order.items.where((it) => it.machineType == 'cuci').toList();
+        final washingItems =
+            order.items.where((it) => it.machineType == 'cuci').toList();
 
         if (washingItems.isEmpty) {
-          // Kasus fallback jika ada order cuci tanpa machineType 'cuci'
           expanded.add({'order': order, 'key': "${order.id}_0"});
         } else {
-          // Hitung total qty dan yang sudah di-run
           int totalQty = washingItems.fold<int>(0, (s, it) => s + it.quantity);
-          print('DEBUG CUCI: totalQty=$totalQty, itemNames=${washingItems.map((e) => e.itemName).toList()}');
 
           final usageResult = await db.rawQuery(
             '''
-            SELECT COUNT(*) as cnt 
-            FROM machine_usage_history muh 
+            SELECT COUNT(*) as cnt
+            FROM machine_usage_history muh
             LEFT JOIN machines m ON muh.machine_id = m.id
             WHERE muh.order_id = ? AND muh.status = 'Success' AND (m.machine_type = 'cuci' OR muh.machine_name LIKE '%cuci%' OR muh.machine_name LIKE '%wash%')
             ''',
             [order.id],
           );
-          int usedQty = usageResult.isNotEmpty
-              ? (usageResult[0]['cnt'] as int)
-              : 0;
+          int usedQty =
+              usageResult.isNotEmpty ? (usageResult[0]['cnt'] as int) : 0;
           int remainingQty = (totalQty - usedQty).clamp(0, 999999);
 
-          // Tambahkan order ke expanded list sesuai remaining quantity
           for (int i = 0; i < remainingQty; i++) {
             expanded.add({'order': order, 'key': "${order.id}_$i"});
           }
         }
       }
 
-      setState(() {
-        _activeOrders = expanded;
-      });
-    } catch (e) {
-      // Handle error loading orders
-      setState(() => _activeOrders = []);
+      if (mounted) {
+        setState(() {
+          _activeOrders = expanded;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _activeOrders = []);
+      }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
   void _openMachinePicker(Map<String, dynamic> item) {
     final Order order = item['order'];
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          padding: const EdgeInsets.only(top: 12, bottom: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Drag Handle
-              Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 20),
-                decoration: BoxDecoration(
-                  color: Colors.grey[300],
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24.0,
-                  vertical: 8,
-                ),
-                child: Row(
+    final isDesktopOrTablet =
+        Responsive.isDesktop(context) || Responsive.isTablet(context);
+
+    if (isDesktopOrTablet) {
+      showDialog(
+        context: context,
+        builder: (ctx) {
+          return Dialog(
+            backgroundColor: AppColors.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+            ),
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: 24,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 620),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: primaryColor.withOpacity(0.1),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        Icons.local_laundry_service,
-                        color: primaryColor,
-                      ),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryBg,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.local_laundry_service_rounded,
+                            color: AppColors.primary,
+                            size: 26,
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Pilih Mesin Cuci',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${order.customerName} (#${order.id})',
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: AppColors.textMuted,
+                          ),
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Pilih Mesin',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.grey[600],
-                            ),
-                          ),
-                          Text(
-                            order.customerName,
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
+                    const SizedBox(height: 16),
+                    const Divider(color: AppColors.divider, height: 1),
+                    const SizedBox(height: 16),
+                    _buildStatusLegend(),
+                    const SizedBox(height: 16),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: ValueListenableBuilder<int>(
+                          valueListenable: MachineStatusService.instance.updates,
+                          builder: (context, _, __) {
+                            return _buildMachineGrid(item, isDesktop: true);
+                          },
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              const Divider(height: 30),
-              Flexible(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: ValueListenableBuilder<int>(
-                    valueListenable: MachineStatusService.instance.updates,
-                    builder: (context, _, __) {
-                      return _buildMachineGrid(
-                        item,
-                      ); // Pastikan menggunakan ini
-                    },
+            ),
+          );
+        },
+      );
+    } else {
+      showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (context) {
+          return Container(
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            padding: const EdgeInsets.only(top: 12, bottom: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 16),
+                  decoration: BoxDecoration(
+                    color: AppColors.borderDark,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
-              ),
-            ],
-          ),
-        );
-      },
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24.0,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.primaryBg,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.local_laundry_service_rounded,
+                          color: AppColors.primary,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Pilih Mesin Cuci',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            Text(
+                              order.customerName,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(color: AppColors.divider, height: 24),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: _buildStatusLegend(),
+                ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: SingleChildScrollView(
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: MachineStatusService.instance.updates,
+                        builder: (context, _, __) {
+                          return _buildMachineGrid(item, isDesktop: false);
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    }
+  }
+
+  Widget _buildStatusLegend() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        _buildLegendItem(AppColors.success, 'Siap / Idle'),
+        const SizedBox(width: 16),
+        _buildLegendItem(AppColors.danger, 'Berjalan / Sibuk'),
+        const SizedBox(width: 16),
+        _buildLegendItem(AppColors.warning, 'Perlu Perhatian'),
+      ],
     );
   }
 
-  // Widget baru untuk menampilkan mesin dalam bentuk grid
-  Widget _buildMachineGrid(Map<String, dynamic> item) {
-    // Tentukan list mesin yang akan ditampilkan: menggunakan data DB atau fallback
+  Widget _buildLegendItem(Color color, String label) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            color: AppColors.textSecondary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMachineGrid(Map<String, dynamic> item, {required bool isDesktop}) {
     final List<MachineModel> displayMachines = _machines.isNotEmpty
         ? _machines
         : List.generate(
@@ -286,21 +419,18 @@ class _CuciContentState extends State<CuciContent> {
 
     return GridView.builder(
       shrinkWrap: true,
-      // Penting: nonaktifkan scrolling GridView agar bottom sheet yang scroll
       physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3, // 3 kolom
-        childAspectRatio: 1.0, // Rasio 1:1 untuk kotak
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: isDesktop ? 4 : 3,
+        childAspectRatio: 1.05,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
       ),
       itemCount: displayMachines.length,
       itemBuilder: (context, index) {
         final machine = displayMachines[index];
-        String displayName = (machine.key.isNotEmpty)
-            ? machine.key
-            : machine.name;
-        // Remove 'sensor.' prefix if present
+        String displayName =
+            (machine.key.isNotEmpty) ? machine.key : machine.name;
         if (displayName.toLowerCase().startsWith('sensor.')) {
           displayName = displayName.substring(7);
         }
@@ -313,9 +443,6 @@ class _CuciContentState extends State<CuciContent> {
     );
   }
 
-  // Widget kotak mesin cuci (pengganti ListTile)
-  // Deprecated: use _buildMachineBoxFromModel which includes live status
-
   Widget _buildMachineBoxFromModel(
     MachineModel machine,
     String displayName,
@@ -324,30 +451,22 @@ class _CuciContentState extends State<CuciContent> {
     final service = MachineStatusService.instance;
     final states = service.states;
 
-    // Normalize function: lowercase, replace spaces with underscores, remove 'sensor.' prefix
     String normalize(String s) {
       String result = s.toLowerCase().replaceAll(' ', '_');
       if (result.startsWith('sensor.')) {
-        result = result.substring(7); // Remove 'sensor.' prefix
+        result = result.substring(7);
       }
       return result;
     }
 
-    // Try multiple matching strategies
     dynamic entry;
     final normalizedName = normalize(machine.name);
     final normalizedDisplay = normalize(displayName);
 
-    // Direct match first
     entry = states[machine.name] ?? states[displayName];
+    entry ??=
+        states['sensor.${machine.name}'] ?? states['sensor.$displayName'];
 
-    // Try with 'sensor.' prefix
-    if (entry == null) {
-      entry =
-          states['sensor.' + machine.name] ?? states['sensor.' + displayName];
-    }
-
-    // Try normalized match (case-insensitive, space/underscore agnostic, sensor. prefix agnostic)
     if (entry == null) {
       for (final key in states.keys) {
         final normalizedKey = normalize(key);
@@ -359,7 +478,7 @@ class _CuciContentState extends State<CuciContent> {
       }
     }
 
-    String state = 'READY'; // Default to READY (red/off) if not found
+    String state = 'READY';
     String runState = 'Idle';
     String machineStatus = 'ready';
     String remain = '';
@@ -371,44 +490,29 @@ class _CuciContentState extends State<CuciContent> {
       remain = (entry['remain_time'] ?? '').toString();
     }
 
-    // DEBUG: Print to check if data is being read correctly
-    print(
-      'DEBUG: Machine "${machine.name}" / "$displayName" -> entry: ${entry != null ? "FOUND" : "NOT FOUND"}, status: $machineStatus',
-    );
-
     final int minutes = _parseRemainMinutes(remain);
-
-    // LOGIC:
-    // 1. status = "unready" → YELLOW + LOCKED
-    // 2. status = "ready" + state != "Ready" → RED (off, clickable)
-    // 3. status = "ready" + state = "Ready" → GREEN (on)
-
     final bool isStatusUnready = machineStatus != 'ready';
     final bool isStateReady = state == 'READY';
 
-    // Color logic
     Color iconColor;
     Color bg;
     Color border;
     bool canClick = false;
 
     if (isStatusUnready) {
-      // Status unready → YELLOW/ORANGE + LOCKED
-      iconColor = Colors.orange;
-      bg = Colors.orange.withOpacity(0.12);
-      border = Colors.orange.withOpacity(0.4);
+      iconColor = AppColors.warning;
+      bg = AppColors.warningBg;
+      border = AppColors.warning.withValues(alpha: 0.35);
       canClick = false;
     } else if (!isStateReady) {
-      // Status ready + State NOT ready (Running, Washing, etc) → RED (on/running)
-      iconColor = Colors.red;
-      bg = Colors.red.withOpacity(0.10);
-      border = Colors.red.withOpacity(0.4);
-      canClick = true; // Can click but will show warning
+      iconColor = AppColors.danger;
+      bg = AppColors.dangerBg;
+      border = AppColors.danger.withValues(alpha: 0.35);
+      canClick = true;
     } else {
-      // Status ready + State ready → GREEN (off, can click to turn on)
-      iconColor = Colors.green;
-      bg = Colors.green.withOpacity(0.12);
-      border = Colors.green.withOpacity(0.4);
+      iconColor = AppColors.success;
+      bg = AppColors.successBg;
+      border = AppColors.success.withValues(alpha: 0.35);
       canClick = true;
     }
 
@@ -417,46 +521,70 @@ class _CuciContentState extends State<CuciContent> {
     return InkWell(
       onTap: (canClick && !isActivating) ? onTap : null,
       borderRadius: BorderRadius.circular(16),
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: border, width: 1.5),
+          boxShadow: [
+            BoxShadow(
+              color: iconColor.withValues(alpha: 0.08),
+              blurRadius: 8,
+              offset: const Offset(0, 3),
+            ),
+          ],
         ),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (isActivating)
               Padding(
-                padding: const EdgeInsets.only(bottom: 8.0),
+                padding: const EdgeInsets.only(bottom: 6.0),
                 child: SizedBox(
-                  width: 24,
-                  height: 24,
+                  width: 26,
+                  height: 26,
                   child: CircularProgressIndicator(
-                    strokeWidth: 2,
+                    strokeWidth: 2.5,
                     valueColor: AlwaysStoppedAnimation<Color>(iconColor),
                   ),
                 ),
               )
             else
-              Icon(Icons.local_laundry_service, size: 34, color: iconColor),
-            const SizedBox(height: 8),
+              Icon(
+                Icons.local_laundry_service_rounded,
+                size: 32,
+                color: iconColor,
+              ),
+            const SizedBox(height: 6),
             Text(
               displayName,
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 13,
-                color: Colors.black87,
+                color: AppColors.textPrimary,
               ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-            const SizedBox(height: 6),
-            Text(
-              minutes > 0 ? '${minutes}m - $runState' : runState,
-              style: TextStyle(
-                fontSize: 12,
-                color: iconColor,
-                fontWeight: FontWeight.w600,
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: iconColor.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                minutes > 0 ? '${minutes}m • $runState' : runState,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: iconColor,
+                  fontWeight: FontWeight.w600,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
@@ -478,8 +606,6 @@ class _CuciContentState extends State<CuciContent> {
     return 0;
   }
 
-  // Widget _buildMachineTile yang lama dihapus.
-
   String _sanitizeName(String name) {
     return name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toLowerCase();
   }
@@ -491,18 +617,22 @@ class _CuciContentState extends State<CuciContent> {
   ) async {
     final Order order = item['order'];
 
-    // Check bypass mode: skip all dialogs and delays
     final prefs = await SharedPreferences.getInstance();
     final bypassMode = prefs.getBool('bypass_mode') ?? false;
 
+    if (!mounted) return;
+
     if (bypassMode) {
-      if (!mounted) return;
-      Navigator.of(context).pop(); // Close bottom sheet
+      Navigator.of(context).pop();
 
       final machine = _machines.firstWhere(
         (m) => (m.id ?? 0) == machineId,
         orElse: () => MachineModel(
-          id: machineId, name: machineName, url: '', key: '', createdAt: DateTime.now(),
+          id: machineId,
+          name: machineName,
+          url: '',
+          key: '',
+          createdAt: DateTime.now(),
         ),
       );
 
@@ -510,11 +640,9 @@ class _CuciContentState extends State<CuciContent> {
       return;
     }
 
-    // Check if machine is currently running
     final service = MachineStatusService.instance;
     final states = service.states;
 
-    // Normalize function for matching
     String normalize(String s) {
       String result = s.toLowerCase().replaceAll(' ', '_');
       if (result.startsWith('sensor.')) {
@@ -535,41 +663,57 @@ class _CuciContentState extends State<CuciContent> {
     final state = (entry?['state'] ?? 'Ready').toString().toUpperCase();
     final isRunning = state != 'READY';
 
-    // Show warning if machine is running
     if (isRunning) {
       final proceedAnyway = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          backgroundColor: AppColors.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
           ),
           title: Row(
             children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 28),
+              const Icon(
+                Icons.warning_amber_rounded,
+                color: AppColors.warning,
+                size: 26,
+              ),
               const SizedBox(width: 8),
-              const Text('Peringatan'),
+              const Text(
+                'Peringatan',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ],
           ),
           content: Text(
-            'Mesin "$machineName" sedang dalam status "$state".\n\nApakah Anda yakin ingin menjalankan mesin ini?',
+            'Mesin "$machineName" sedang dalam status "$state".\n\nApakah Anda yakin ingin tetap menjalankan mesin ini?',
+            style: const TextStyle(color: AppColors.textSecondary, height: 1.4),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: Text('Batal', style: TextStyle(color: Colors.grey[600])),
+              child: Text(
+                'Batal',
+                style: TextStyle(
+                  color: AppColors.textSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.orange,
+                backgroundColor: AppColors.warning,
+                foregroundColor: AppColors.textInverse,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
+                elevation: 0,
               ),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text(
-                'Tetap Jalankan',
-                style: TextStyle(color: Colors.white),
-              ),
+              child: const Text('Tetap Jalankan'),
             ),
           ],
         ),
@@ -578,39 +722,54 @@ class _CuciContentState extends State<CuciContent> {
       if (proceedAnyway != true) return;
     }
 
+    if (!mounted) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Konfirmasi'),
+        title: const Text(
+          'Konfirmasi',
+          style: TextStyle(
+            color: AppColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         content: Text(
           'Jalankan $machineName untuk pesanan ${order.customerName}?',
+          style: const TextStyle(color: AppColors.textSecondary, height: 1.4),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Batal', style: TextStyle(color: Colors.grey[600])),
+            child: Text(
+              'Batal',
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: primaryColor,
+              backgroundColor: AppColors.primary,
+              foregroundColor: AppColors.textInverse,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
+              elevation: 0,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text(
-              'Jalankan',
-              style: TextStyle(color: Colors.white),
-            ),
+            child: const Text('Jalankan'),
           ),
         ],
       ),
     );
 
     if (confirmed == true) {
-      if (!mounted) return; // Check mounted before using context
-      Navigator.of(context).pop(); // Close bottom sheet
+      if (!mounted) return;
+      Navigator.of(context).pop();
       _assignMachine(item, machineId);
     }
   }
@@ -622,7 +781,6 @@ class _CuciContentState extends State<CuciContent> {
     final Order order = item['order'];
     final machine = _machines.firstWhere(
       (m) => (m.id ?? 0) == machineNumber,
-      // Fallback jika mesin tidak ditemukan (misal menggunakan mock data)
       orElse: () => MachineModel(
         id: machineNumber,
         name: 'Cuci $machineNumber',
@@ -632,12 +790,10 @@ class _CuciContentState extends State<CuciContent> {
       ),
     );
 
-    // Check bypass mode setting
     final prefs = await SharedPreferences.getInstance();
     final bypassMode = prefs.getBool('bypass_mode') ?? false;
 
     if (bypassMode) {
-      // Bypass mode: skip URL call, directly handle as successful
       await _handleSuccessfulStart(
         order,
         machine.id!,
@@ -647,10 +803,7 @@ class _CuciContentState extends State<CuciContent> {
       return;
     }
 
-    // Cek apakah mesin memiliki URL untuk dipanggil (integrasi IoT)
     String endpoint = '';
-
-    // Prefer URL from JSON status if available
     final service = MachineStatusService.instance;
     final states = service.states;
     final entry = states[machine.name] ?? states[machine.key];
@@ -663,70 +816,21 @@ class _CuciContentState extends State<CuciContent> {
     }
 
     if (endpoint.isNotEmpty) {
-      // Tambahkan nama customer ke endpoint /on
       final sanitizedName = _sanitizeName(order.customerName);
       if (endpoint.endsWith('/on')) {
         endpoint = '$endpoint/$sanitizedName';
       } else if (!endpoint.contains('/on')) {
-        // Jika belum ada /on, tambahkan /on/nama
         endpoint = endpoint.endsWith('/')
             ? '${endpoint}on/$sanitizedName'
             : '$endpoint/on/$sanitizedName';
       }
 
-      print(
-        'Calling machine endpoint: $endpoint',
-      ); // Debug log for verification
       _callMachineEndpoint(endpoint, item, machineNumber, machine);
     } else {
-      // Jika tidak ada endpoint URL, langsung anggap berhasil dan lanjutkan
       _handleSuccessfulStart(order, machine.id!, machine, simulated: true);
     }
   }
 
-  Future<void> _persistAssignment(Order order, int machineId) async {
-    try {
-      if (order.id != null && machineId != 0) {
-        print('=== DEBUG PERSIST ASSIGNMENT START ===');
-        print('Order ID: ${order.id}, Machine ID: $machineId');
-
-        // Simple approach: just update the three fields needed
-        final now = DateTime.now();
-        print(
-          'Updating order with: status=Proses, assignedMachineId=$machineId, machineStartedAt=$now',
-        );
-
-        // Handle partial assignment: if order has multiple washing units, only consume one unit
-        final washingItems = order.items.where((it) => it.machineType == 'cuci').toList();
-
-        String machineName;
-        final machine = await _db.getMachine(machineId);
-        machineName = machine?.name ?? 'Cuci $machineId';
-
-        // Do NOT modify original order or order_items: only record machine usage history.
-        await _db.recordMachineUsage(
-          orderId: order.id!,
-          machineId: machineId,
-          machineName: machineName,
-          customerName: order.customerName,
-          startedAt: now,
-        );
-
-        print('Recorded machine usage in history (no changes to order items)');
-        if (mounted) {
-          await _loadActiveOrders();
-          print('Reloaded active orders');
-        }
-        print('=== DEBUG PERSIST ASSIGNMENT END ===');
-      }
-    } catch (e, st) {
-      Globals.showErrorSnackBar('Gagal menyimpan status ke database: $e');
-      print('Error in _persistAssignment: $e\n$st');
-    }
-  }
-
-  // Handle a successful machine start: consume one washing unit, record history,
-  // and assign the order only if no washing units remain.
   Future<void> _handleSuccessfulStart(
     Order order,
     int machineId,
@@ -736,48 +840,39 @@ class _CuciContentState extends State<CuciContent> {
   }) async {
     final now = DateTime.now();
     try {
-      // Reload the latest order from DB to get current order_items
       final dbOrder = order.id != null ? await _db.getOrder(order.id!) : null;
 
-      // Count how many washing units have been run from machine_usage_history
       int totalWashingQty = 0;
       int usedWashingQty = 0;
       if (dbOrder != null) {
         totalWashingQty = dbOrder.items
             .where((it) => it.machineType == 'cuci')
             .fold<int>(0, (s, it) => s + it.quantity);
-        // Count how many have been recorded in machine_usage_history with status 'Success'
-        final db = await _db.database; // Get database instance
+        final db = await _db.database;
         final usageCount = await db.rawQuery(
           '''
-          SELECT COUNT(*) as cnt 
-          FROM machine_usage_history muh 
+          SELECT COUNT(*) as cnt
+          FROM machine_usage_history muh
           LEFT JOIN machines m ON muh.machine_id = m.id
           WHERE muh.order_id = ? AND muh.status = 'Success' AND (m.machine_type = 'cuci' OR muh.machine_name LIKE '%cuci%' OR muh.machine_name LIKE '%wash%')
           ''',
           [order.id],
         );
-        usedWashingQty = usageCount.isNotEmpty
-            ? (usageCount[0]['cnt'] as int)
-            : 0;
+        usedWashingQty =
+            usageCount.isNotEmpty ? (usageCount[0]['cnt'] as int) : 0;
       }
-      int remainingWashingQty = (totalWashingQty - usedWashingQty - 1).clamp(
-        0,
-        999999,
-      );
+      int remainingWashingQty =
+          (totalWashingQty - usedWashingQty - 1).clamp(0, 999999);
 
-      // Record usage history
       final machineName =
           (await _db.getMachine(machineId))?.name ?? 'Cuci $machineId';
 
       if (historyId != null) {
-        // Update existing record from 'Sended' to 'Success'
         await _db.updateMachineUsageStatus(
           historyId: historyId,
           status: 'Success',
         );
       } else {
-        // Create new record (for simulated or direct calls)
         await _db.recordMachineUsage(
           orderId: order.id!,
           machineId: machineId,
@@ -788,12 +883,10 @@ class _CuciContentState extends State<CuciContent> {
         );
       }
 
-      // If after consuming there's no washing left, mark order assigned/status
       if (remainingWashingQty == 0) {
         await _db.updateOrderMachineAssignment(order.id!, machineId, now);
       }
 
-      // Reload UI only if mounted
       if (mounted) {
         await _loadActiveOrders();
       }
@@ -803,17 +896,15 @@ class _CuciContentState extends State<CuciContent> {
             ? 'Mesin ${machine.name} berhasil diasosiasikan (Simulasi)!'
             : 'Mesin ${machine.name} berhasil dinyalakan!',
       );
-      // Always show notification as well, regardless of mounted state
+
       await NotificationService.instance.showNotification(
         title: 'Mesin ${machine.name}',
         body: simulated
             ? 'Berhasil diasosiasikan (Simulasi)'
             : 'Berhasil dinyalakan',
       );
-    } catch (e, st) {
-      // Show error only when mounted
+    } catch (e) {
       Globals.showErrorSnackBar('Gagal menyelesaikan proses mesin: $e');
-      print('Error in _handleSuccessfulStart: $e\n$st');
     }
   }
 
@@ -848,9 +939,7 @@ class _CuciContentState extends State<CuciContent> {
             'Gagal: Mesin sedang menyala dan tidak bisa dihidupkan.',
           );
         } else {
-          // 'on' response
           service.setOrderProcessing(orderKey, false);
-          // Update machine status optimistically to 'unready'
           service.updateMachineStatus(machine.name, 'unready');
           await _handleSuccessfulStart(order, machineId, machine);
         }
@@ -889,62 +978,120 @@ class _CuciContentState extends State<CuciContent> {
     return '${dateTime.day.toString().padLeft(2, '0')}/${dateTime.month.toString().padLeft(2, '0')} • ${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
   }
 
+  int get _readyMachineCount {
+    final service = MachineStatusService.instance;
+    final states = service.states;
+    int count = 0;
+    for (var m in _machines) {
+      final entry = states[m.name] ?? states[m.key];
+      final state = (entry?['state'] ?? 'Ready').toString().toUpperCase();
+      final machineStatus =
+          (entry?['status'] ?? 'ready').toString().toLowerCase();
+      if (state == 'READY' && machineStatus == 'ready') {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  int get _runningMachineCount {
+    final service = MachineStatusService.instance;
+    final states = service.states;
+    int count = 0;
+    for (var m in _machines) {
+      final entry = states[m.name] ?? states[m.key];
+      final state = (entry?['state'] ?? 'Ready').toString().toUpperCase();
+      if (state != 'READY') {
+        count++;
+      }
+    }
+    return count;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        // Modern Header with Bubbles
         _buildModernHeader(context),
-
-        // List Content
         Expanded(
           child: _isLoading
-              ? Center(child: CircularProgressIndicator(color: primaryColor))
+              ? const Center(
+                  child: CircularProgressIndicator(color: AppColors.primary),
+                )
               : _activeOrders.isEmpty
-              ? _buildEmptyState()
-              : RefreshIndicator(
-                  // Tambahkan RefreshIndicator
-                  onRefresh: _loadActiveOrders,
-                  color: primaryColor,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 100),
-                    itemCount: _activeOrders.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 16),
-                    itemBuilder: (context, idx) {
-                      return _buildOrderCard(_activeOrders[idx]);
-                    },
-                  ),
-                ),
+                  ? _buildEmptyState()
+                  : RefreshIndicator(
+                      onRefresh: _loadActiveOrders,
+                      color: AppColors.primary,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final width = constraints.maxWidth;
+                          final isWideDesktop = width >= 1100;
+                          final isTabletOrDesktop = width >= 700;
+
+                          if (isTabletOrDesktop) {
+                            final int columns = isWideDesktop ? 3 : 2;
+                            return GridView.builder(
+                              padding: const EdgeInsets.fromLTRB(24, 20, 24, 100),
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: columns,
+                                crossAxisSpacing: 16,
+                                mainAxisSpacing: 16,
+                                childAspectRatio: isWideDesktop ? 2.1 : 1.95,
+                              ),
+                              itemCount: _activeOrders.length,
+                              itemBuilder: (context, idx) {
+                                return _buildOrderCard(_activeOrders[idx]);
+                              },
+                            );
+                          }
+
+                          return ListView.separated(
+                            padding:
+                                const EdgeInsets.fromLTRB(16, 16, 16, 100),
+                            itemCount: _activeOrders.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(height: 14),
+                            itemBuilder: (context, idx) {
+                              return _buildOrderCard(_activeOrders[idx]);
+                            },
+                          );
+                        },
+                      ),
+                    ),
         ),
       ],
     );
   }
 
   Widget _buildModernHeader(BuildContext context) {
+    final isDesktop = Responsive.isDesktop(context);
+
     return Stack(
       children: [
         Container(
-          padding: const EdgeInsets.only(
-            top: 60,
+          padding: EdgeInsets.only(
+            top: isDesktop ? 32 : 54,
             left: 24,
             right: 24,
-            bottom: 40,
+            bottom: 28,
           ),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
+            gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [primaryColor, secondaryColor],
+              colors: [AppColors.primary, AppColors.secondary],
             ),
             borderRadius: const BorderRadius.only(
-              bottomLeft: Radius.circular(32),
-              bottomRight: Radius.circular(32),
+              bottomLeft: Radius.circular(28),
+              bottomRight: Radius.circular(28),
             ),
             boxShadow: [
               BoxShadow(
-                color: primaryColor.withOpacity(0.3),
+                color: AppColors.primary.withValues(alpha: 0.25),
                 blurRadius: 20,
-                offset: const Offset(0, 10),
+                offset: const Offset(0, 8),
               ),
             ],
           ),
@@ -961,34 +1108,74 @@ class _CuciContentState extends State<CuciContent> {
                         Text(
                           widget.title,
                           style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 24,
+                            color: AppColors.textInverse,
+                            fontSize: 22,
                             fontWeight: FontWeight.bold,
-                            letterSpacing: 0.5,
+                            letterSpacing: 0.3,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Pantau antrian & mesin',
+                          'Pantau antrian & kontrol IoT mesin cuci',
                           style: TextStyle(
-                            color: Colors.white.withOpacity(0.9),
-                            fontSize: 14,
+                            color: AppColors.textInverse.withValues(alpha: 0.88),
+                            fontSize: 13,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  // Ganti /settings dengan _loadActiveOrders untuk refresh manual jika perlu
-                  _buildHeaderIconButton(Icons.refresh, _loadActiveOrders),
+                  _buildHeaderIconButton(
+                    Icons.refresh_rounded,
+                    'Refresh Data',
+                    _loadActiveOrders,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              // Stats Pill Summary Bar
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  _buildHeaderStatChip(
+                    icon: Icons.format_list_numbered_rounded,
+                    label: 'Antrian',
+                    value: '${_activeOrders.length}',
+                    color: AppColors.textInverse,
+                  ),
+                  _buildHeaderStatChip(
+                    icon: Icons.check_circle_outline_rounded,
+                    label: 'Siap',
+                    value: '$_readyMachineCount',
+                    color: const Color(0xFFA7F3D0), // Emerald light
+                  ),
+                  _buildHeaderStatChip(
+                    icon: Icons.sync_rounded,
+                    label: 'Berjalan',
+                    value: '$_runningMachineCount',
+                    color: const Color(0xFFFDE68A), // Amber light
+                  ),
                 ],
               ),
             ],
           ),
         ),
-        // Decorative Bubbles (Visual Interest)
-        Positioned(top: -20, right: -20, child: _bubbleDecoration(100)),
-        Positioned(top: 80, left: 20, child: _bubbleDecoration(40)),
-        Positioned(top: 40, right: 80, child: _bubbleDecoration(20)),
+        Positioned(
+          top: -20,
+          right: -20,
+          child: _bubbleDecoration(100),
+        ),
+        Positioned(
+          top: 60,
+          left: 16,
+          child: _bubbleDecoration(36),
+        ),
+        Positioned(
+          top: 30,
+          right: 70,
+          child: _bubbleDecoration(18),
+        ),
       ],
     );
   }
@@ -999,77 +1186,139 @@ class _CuciContentState extends State<CuciContent> {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: Colors.white.withOpacity(0.1),
+        color: Colors.white.withValues(alpha: 0.10),
       ),
     );
   }
 
-  Widget _buildHeaderIconButton(IconData icon, VoidCallback onTap) {
+  Widget _buildHeaderStatChip({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 6),
+          Text(
+            '$label: ',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: AppColors.textInverse.withValues(alpha: 0.9),
+            ),
+          ),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: AppColors.textInverse,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeaderIconButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback onTap,
+  ) {
     return Container(
       margin: const EdgeInsets.only(left: 8),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.2),
+        color: Colors.white.withValues(alpha: 0.2),
         borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.3),
+        ),
       ),
       child: IconButton(
-        icon: Icon(icon, color: Colors.white, size: 22),
+        icon: Icon(icon, color: AppColors.textInverse, size: 20),
+        tooltip: tooltip,
         onPressed: onTap,
-        splashRadius: 24,
+        splashRadius: 22,
       ),
     );
   }
 
   Widget _buildEmptyState() {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(color: Colors.grey.withOpacity(0.1), blurRadius: 20),
-              ],
-            ),
-            child: Icon(
-              Icons.local_laundry_service_outlined,
-              size: 60,
-              color: Colors.grey[300],
-            ),
-          ),
-          const SizedBox(height: 20),
-          Text(
-            'Mesin sedang istirahat',
-            style: TextStyle(
-              color: Colors.grey[800],
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Belum ada antrian cuci saat ini.',
-            style: TextStyle(color: Colors.grey[500], fontSize: 14),
-          ),
-          const SizedBox(height: 20),
-          ElevatedButton.icon(
-            onPressed: _loadActiveOrders,
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            label: const Text(
-              'Refresh Data',
-              style: TextStyle(color: Colors.white),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primaryColor,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.textPrimary.withValues(alpha: 0.06),
+                    blurRadius: 18,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: const Icon(
+                Icons.local_laundry_service_outlined,
+                size: 54,
+                color: AppColors.textMuted,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(height: 18),
+            const Text(
+              'Mesin Cuci Sedang Istirahat',
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Belum ada antrian cuci yang menunggu saat ini.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 20),
+            ElevatedButton.icon(
+              onPressed: _loadActiveOrders,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Refresh Data'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: AppColors.textInverse,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 12,
+                ),
+                elevation: 0,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1080,50 +1329,61 @@ class _CuciContentState extends State<CuciContent> {
     final date = _parseOrderDate(order.orderDate);
     final isNew = DateTime.now().difference(date).inHours < 2;
 
-    final bool isProcessing = MachineStatusService.instance.isOrderProcessing(
-      orderKey,
-    );
+    final bool isProcessing =
+        MachineStatusService.instance.isOrderProcessing(orderKey);
     final bool isFailed = MachineStatusService.instance.isOrderFailed(orderKey);
 
-    Color cardColor = Colors.white;
+    Color cardBg = AppColors.surface;
+    Color borderColor = AppColors.border;
+
     if (isProcessing) {
-      cardColor = Colors.yellow.shade100;
+      cardBg = AppColors.warningBg;
+      borderColor = AppColors.warning.withValues(alpha: 0.4);
     } else if (isFailed) {
-      cardColor = Colors.red.shade100;
+      cardBg = AppColors.dangerBg;
+      borderColor = AppColors.danger.withValues(alpha: 0.4);
     }
 
     return Container(
       decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(20),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.08),
-            blurRadius: 15,
-            offset: const Offset(0, 5),
+            color: AppColors.textPrimary.withValues(alpha: 0.04),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(18),
           onTap: isProcessing ? null : () => _openMachinePicker(item),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
+                // Top Row: Avatar + Name + Order ID + Time
                 Row(
                   children: [
-                    // Avatar Initials
                     Container(
-                      width: 50,
-                      height: 50,
+                      width: 44,
+                      height: 44,
                       decoration: BoxDecoration(
                         color: isNew
-                            ? primaryColor.withOpacity(0.1)
-                            : Colors.grey[100],
-                        borderRadius: BorderRadius.circular(15),
+                            ? AppColors.primaryBg
+                            : AppColors.surfaceAlt,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isNew
+                              ? AppColors.primary.withValues(alpha: 0.2)
+                              : AppColors.border,
+                        ),
                       ),
                       child: Center(
                         child: Text(
@@ -1131,64 +1391,72 @@ class _CuciContentState extends State<CuciContent> {
                               ? order.customerName[0].toUpperCase()
                               : '?',
                           style: TextStyle(
-                            color: isNew ? primaryColor : Colors.grey[600],
+                            color: isNew
+                                ? AppColors.primaryDark
+                                : AppColors.textSecondary,
                             fontWeight: FontWeight.bold,
-                            fontSize: 20,
+                            fontSize: 18,
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 16),
-                    // Info
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '${order.customerName} (#${order.id})',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 4),
-                          Wrap(
-                            crossAxisAlignment: WrapCrossAlignment.center,
+                          Row(
                             children: [
-                              Icon(
-                                Icons.scale,
-                                size: 14,
-                                color: Colors.grey[500],
+                              Flexible(
+                                child: Text(
+                                  order.customerName,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceAlt,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: AppColors.border),
+                                ),
+                                child: Text(
+                                  '#${order.id}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.access_time_rounded,
+                                size: 13,
+                                color: AppColors.textMuted,
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                '${order.items.map((e) => "${e.itemName}(${e.machineType ?? 'none'}) x${e.quantity}").join(', ')}',
+                                _formatDateTime(date),
                                 style: TextStyle(
-                                  color: Colors.grey[600],
+                                  color: AppColors.textMuted,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w500,
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.access_time,
-                                    size: 14,
-                                    color: Colors.grey[500],
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    _formatDateTime(date),
-                                    style: TextStyle(
-                                      color: Colors.grey[500],
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ],
                               ),
                             ],
                           ),
@@ -1197,46 +1465,139 @@ class _CuciContentState extends State<CuciContent> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                // Action Bar
+
+                const SizedBox(height: 10),
+
+                // Middle: Item details
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceAlt,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppColors.border.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.local_laundry_service_outlined,
+                        size: 15,
+                        color: AppColors.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          order.items
+                              .map(
+                                (e) =>
+                                    '${e.itemName} (${e.machineType ?? 'cuci'}) x${e.quantity}',
+                              )
+                              .join(', '),
+                          style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 10),
+
+                // Bottom Action Bar
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
+                        horizontal: 8,
+                        vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.orange.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
+                        color: AppColors.warningBg,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: AppColors.warning.withValues(alpha: 0.3),
+                        ),
                       ),
                       child: Text(
                         order.status.toUpperCase(),
                         style: const TextStyle(
-                          color: Colors.orange,
-                          fontSize: 11,
+                          color: AppColors.warningDark,
+                          fontSize: 10.5,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                     ),
-                    Row(
-                      children: [
-                        Text(
-                          'Pilih Mesin',
-                          style: TextStyle(
-                            color: primaryColor,
-                            fontWeight: FontWeight.w600,
+                    if (isProcessing)
+                      Row(
+                        children: [
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.warningDark,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.arrow_forward_rounded,
-                          size: 16,
-                          color: primaryColor,
-                        ),
-                      ],
-                    ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Menghubungkan...',
+                            style: TextStyle(
+                              color: AppColors.warningDark,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      )
+                    else if (isFailed)
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            size: 14,
+                            color: AppColors.danger,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Gagal - Coba Lagi',
+                            style: TextStyle(
+                              color: AppColors.danger,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      Row(
+                        children: [
+                          Text(
+                            'Pilih Mesin',
+                            style: TextStyle(
+                              color: AppColors.primaryDark,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 15,
+                            color: AppColors.primaryDark,
+                          ),
+                        ],
+                      ),
                   ],
                 ),
               ],
@@ -1247,3 +1608,4 @@ class _CuciContentState extends State<CuciContent> {
     );
   }
 }
+

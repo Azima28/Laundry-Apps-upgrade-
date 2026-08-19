@@ -15,7 +15,19 @@ class OrderRepository {
     }
   }
 
-  Future<int?> createOrder(String customerName, List<OrderItem> items, int totalAmount, int userId, {String? customerPhone}) async {
+  Future<int?> createOrder(
+    String customerName,
+    List<OrderItem> items,
+    int totalAmount,
+    int userId, {
+    String? customerPhone,
+    bool isPaid = false,
+    int paidAmount = 0,
+    int cashTendered = 0,
+    int changeAmount = 0,
+    String? orderNotes,
+    String paymentMethod = 'cash',
+  }) async {
     try {
       final order = Order(
         customerName: customerName,
@@ -25,9 +37,14 @@ class OrderRepository {
         items: items,
         status: 'Pending', // Initial status
         userId: userId,
-        isPaid: false, // Default payment status
+        isPaid: isPaid,
+        paidAmount: paidAmount,
+        cashTendered: cashTendered,
+        changeAmount: changeAmount,
+        orderNotes: orderNotes,
+        paymentMethod: paymentMethod,
       );
-      
+
       final id = await _databaseHelper.insertOrder(order);
       return id > 0 ? id : null;
     } catch (e) {

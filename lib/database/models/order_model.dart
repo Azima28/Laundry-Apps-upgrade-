@@ -3,7 +3,11 @@ class OrderItem {
   final int itemId;
   final String itemName;
   final int quantity;
-  final int price;
+  final double quantityDecimal;
+  final double weight;
+  final String unit;
+  final int unitPrice;
+  final int price; // Line subtotal
   final String? note;
   final String? machineType;
 
@@ -12,10 +16,17 @@ class OrderItem {
     required this.itemId,
     required this.itemName,
     required this.quantity,
+    double? quantityDecimal,
+    double? weight,
+    String? unit,
+    int? unitPrice,
     required this.price,
     this.note,
     this.machineType,
-  });
+  })  : quantityDecimal = quantityDecimal ?? quantity.toDouble(),
+        weight = weight ?? 0.0,
+        unit = unit ?? 'pcs',
+        unitPrice = unitPrice ?? (quantity > 0 ? (price / quantity).round() : price);
 
   Map<String, dynamic> toMap() {
     return {
@@ -23,18 +34,32 @@ class OrderItem {
       'item_id': itemId,
       'item_name': itemName,
       'quantity': quantity,
+      'quantity_decimal': quantityDecimal,
+      'weight': weight,
+      'unit': unit,
+      'unit_price': unitPrice,
+      'subtotal': price,
       'price': price,
       'note': note,
     };
   }
 
   factory OrderItem.fromMap(Map<String, dynamic> map) {
+    final rawQty = map['quantity'] ?? 1;
+    final rawPrice = map['price'] ?? 0;
+    final qDecimal = (map['quantity_decimal'] as num?)?.toDouble() ?? (rawQty as num).toDouble();
+    final uPrice = map['unit_price'] as int? ?? (rawQty > 0 ? (rawPrice / rawQty).round() : rawPrice);
+
     return OrderItem(
       id: map['id'],
       itemId: map['item_id'],
       itemName: map['item_name'],
-      quantity: map['quantity'],
-      price: map['price'],
+      quantity: rawQty is int ? rawQty : (rawQty as num).toInt(),
+      quantityDecimal: qDecimal,
+      weight: (map['weight'] as num?)?.toDouble() ?? 0.0,
+      unit: map['unit'] ?? 'pcs',
+      unitPrice: uPrice,
+      price: map['subtotal'] as int? ?? rawPrice,
       note: map['note'],
       machineType: map['machine_type'],
     );
@@ -52,6 +77,9 @@ class Order {
   final int userId;
   final bool isPaid;
   final int paidAmount;
+  final int cashTendered;
+  final int changeAmount;
+  final String? orderNotes;
   final String paymentMethod;
   final String? qrisUrl;
   final String? qrisId;
@@ -70,6 +98,9 @@ class Order {
     required this.userId,
     this.isPaid = false,
     this.paidAmount = 0,
+    this.cashTendered = 0,
+    this.changeAmount = 0,
+    this.orderNotes,
     this.paymentMethod = 'cash',
     this.qrisUrl,
     this.qrisId,
@@ -89,6 +120,9 @@ class Order {
       'user_id': userId,
       'is_paid': isPaid ? 1 : 0,
       'paid_amount': paidAmount,
+      'cash_tendered': cashTendered,
+      'change_amount': changeAmount,
+      'order_notes': orderNotes,
       'payment_method': paymentMethod,
       'qris_url': qrisUrl,
       'qris_id': qrisId,
@@ -109,11 +143,14 @@ class Order {
       items: orderItems,
       isPaid: map['is_paid'] == 1,
       paidAmount: map['paid_amount'] ?? 0,
+      cashTendered: map['cash_tendered'] ?? 0,
+      changeAmount: map['change_amount'] ?? 0,
+      orderNotes: map['order_notes'],
       userId: map['user_id'],
       paymentMethod: map['payment_method'] ?? 'cash',
       qrisUrl: map['qris_url'],
       qrisId: map['qris_id'],
-      paymentTimestamp: map['payment_timestamp'] != null 
+      paymentTimestamp: map['payment_timestamp'] != null
           ? DateTime.parse(map['payment_timestamp'])
           : null,
       assignedMachineId: map['assigned_machine_id'],
@@ -132,6 +169,9 @@ class Order {
     int? userId,
     bool? isPaid,
     int? paidAmount,
+    int? cashTendered,
+    int? changeAmount,
+    String? orderNotes,
     String? paymentMethod,
     String? qrisUrl,
     String? qrisId,
@@ -150,6 +190,9 @@ class Order {
       userId: userId ?? this.userId,
       isPaid: isPaid ?? this.isPaid,
       paidAmount: paidAmount ?? this.paidAmount,
+      cashTendered: cashTendered ?? this.cashTendered,
+      changeAmount: changeAmount ?? this.changeAmount,
+      orderNotes: orderNotes ?? this.orderNotes,
       paymentMethod: paymentMethod ?? this.paymentMethod,
       qrisUrl: qrisUrl ?? this.qrisUrl,
       qrisId: qrisId ?? this.qrisId,

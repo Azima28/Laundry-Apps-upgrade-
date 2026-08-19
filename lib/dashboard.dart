@@ -1,19 +1,18 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/models/user_model.dart';
+import '../utils/app_colors.dart';
+import '../utils/responsive.dart';
 import 'screens/machines/cuci_screen.dart';
 import 'screens/machines/pengering_screen.dart';
-import 'transactions/order_repository.dart';
+import 'screens/orders/desktop_pos_screen.dart';
 import 'services/machine_status_service.dart';
-import 'database/models/database_helper.dart';
-import 'database/models/order_model.dart';
-import 'database/models/machine_model.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'dart:async';
 
 class DashboardPage extends StatefulWidget {
   final UserModel? user;
-  const DashboardPage({Key? key, this.user}) : super(key: key);
+  const DashboardPage({super.key, this.user});
 
   @override
   State<DashboardPage> createState() => _DashboardPageState();
@@ -21,507 +20,587 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   int _selectedIndex = 0;
-  final OrderRepository _orderRepo = OrderRepository();
+  bool _isSidebarExpanded = true;
+  Timer? _clockTimer;
+  String _currentTime = '';
+  String _currentDate = '';
+
   final MachineStatusService _statusService = MachineStatusService.instance;
-  final DatabaseHelper _db = DatabaseHelper.instance;
-  // Variables for Hubungi Pelanggan are moved to HubungiPelangganScreen
-
-
-  // Palet Warna (Sama dengan CuciScreen)
-  final Color primaryColor = const Color(0xFF4E80EE);
-  final Color secondaryColor = const Color(0xFF7CA0F3);
-  final Color backgroundColor = const Color(0xFFF5F7FA);
 
   @override
   void initState() {
     super.initState();
+    _updateTime();
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) => _updateTime());
   }
 
   @override
   void dispose() {
+    _clockTimer?.cancel();
     super.dispose();
   }
 
+  void _updateTime() {
+    final now = DateTime.now();
+    String formattedDate;
+    try {
+      formattedDate = DateFormat('EEEE, dd MMM yyyy', 'id_ID').format(now);
+    } catch (_) {
+      formattedDate = DateFormat('EEEE, dd MMM yyyy').format(now);
+    }
 
+    if (mounted) {
+      setState(() {
+        _currentTime = DateFormat('HH:mm:ss').format(now);
+        _currentDate = formattedDate;
+      });
+    }
+  }
 
   void _navigate(BuildContext context, String route) {
     Navigator.pushNamed(context, route);
   }
 
   Future<void> _logout(BuildContext context) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('user_id');
-    Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.logout_rounded, color: AppColors.danger),
+            SizedBox(width: 8),
+            Text('Konfirmasi Logout'),
+          ],
+        ),
+        content: const Text('Apakah Anda yakin ingin keluar dari sesi kasir saat ini?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Keluar', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('user_id');
+      if (context.mounted) {
+        Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
+      }
+    }
   }
 
-  Widget _buildBodyContent(String displayName) {
+  Widget _buildMainBody() {
     switch (_selectedIndex) {
       case 0:
-        return _buildDashboardView(displayName);
+        return const DesktopPosScreen();
       case 1:
-        return const CuciContent(items: 5, title: 'Status Mesin Cuci');
+        return const CuciContent(items: 5, title: 'Status & Kontrol Mesin Cuci');
       case 2:
-        return const PengeringContent(items: 3, title: 'Status Mesin Pengering');
+        return const PengeringContent(items: 3, title: 'Status & Kontrol Mesin Pengering');
+      case 3:
+        return _buildQuickDashboardView();
       default:
-        return _buildDashboardView(displayName);
+        return const DesktopPosScreen();
     }
+  }
+
+  Widget _buildQuickDashboardView() {
+    final String displayName = widget.user?.username ?? 'Kasir';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = constraints.maxWidth > 1200 ? 3 : (constraints.maxWidth > 800 ? 2 : 1);
+
+        return ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [AppColors.primary, AppColors.secondary],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(20),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.2),
+                    blurRadius: 15,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Halo, $displayName 👋',
+                        style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Pusat Kontrol Operasional & Kasir Laundry Pro',
+                        style: TextStyle(color: Colors.white70, fontSize: 14),
+                      ),
+                    ],
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: AppColors.primary,
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    onPressed: () => setState(() => _selectedIndex = 0),
+                    icon: const Icon(Icons.point_of_sale_rounded),
+                    label: const Text('Buka Kasir POS (F1-F5)', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // Quick Action Grid
+            const Text('Akses Cepat Modul', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+            const SizedBox(height: 14),
+            GridView.count(
+              crossAxisCount: cols,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 14,
+              childAspectRatio: 2.3,
+              children: [
+                _buildActionCard(
+                  title: 'Kasir POS Terpadu',
+                  subtitle: 'Order Cuci, Gosok & Produk',
+                  icon: Icons.point_of_sale_rounded,
+                  color: AppColors.primary,
+                  onTap: () => setState(() => _selectedIndex = 0),
+                ),
+                _buildActionCard(
+                  title: 'Hubungi Pelanggan',
+                  subtitle: 'Notifikasi WA Cucian Selesai',
+                  icon: Icons.chat_rounded,
+                  color: AppColors.success,
+                  onTap: () => _navigate(context, '/hubungi_pelanggan'),
+                ),
+                _buildActionCard(
+                  title: 'Buku Besar & Riwayat',
+                  subtitle: 'Laporan Omzet & Keuangan',
+                  icon: Icons.account_balance_wallet_rounded,
+                  color: AppColors.secondary,
+                  onTap: () => _navigate(context, '/global_history'),
+                ),
+                _buildActionCard(
+                  title: 'Data Pelanggan (CRM)',
+                  subtitle: 'Daftar Kontak & Langganan',
+                  icon: Icons.people_alt_rounded,
+                  color: const Color(0xFF8B5CF6),
+                  onTap: () => _navigate(context, '/customers'),
+                ),
+                _buildActionCard(
+                  title: 'Restock Barang',
+                  subtitle: 'Update Stok Inventaris',
+                  icon: Icons.inventory_2_rounded,
+                  color: AppColors.warning,
+                  onTap: () => _navigate(context, '/restock'),
+                ),
+                _buildActionCard(
+                  title: 'Pengeluaran Toko',
+                  subtitle: 'Pencatatan Biaya Operasional',
+                  icon: Icons.receipt_long_rounded,
+                  color: AppColors.danger,
+                  onTap: () => _navigate(context, '/pengeluaran'),
+                ),
+              ],
+            ),
+
+            if (widget.user?.role == 'admin') ...[
+              const SizedBox(height: 24),
+              const Text('Manajemen Admin', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildActionCard(
+                      title: 'Tambah Item Laundry',
+                      subtitle: 'Master Data Layanan Cuci',
+                      icon: Icons.add_circle_rounded,
+                      color: AppColors.primary,
+                      onTap: () => _navigate(context, '/tambah_item'),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: _buildActionCard(
+                      title: 'Tambah Item Gosok',
+                      subtitle: 'Master Data Tarif Setrika',
+                      icon: Icons.add_circle_rounded,
+                      color: AppColors.warning,
+                      onTap: () => _navigate(context, '/tambah_item_gosok'),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: _buildActionCard(
+                      title: 'Pengaturan Sistem & Printer',
+                      subtitle: 'Hardware, Midtrans, Template',
+                      icon: Icons.settings_rounded,
+                      color: Colors.blueGrey,
+                      onTap: () => _navigate(context, '/settings'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildActionCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppColors.border),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: color, size: 26),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.textPrimary)),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final String displayName = widget.user?.username ?? 'Kasir';
+    final String role = widget.user?.role == 'admin' ? 'Administrator' : 'Staff Kasir';
+    final isCompactScreen = Responsive.isTablet(context) || Responsive.isMobile(context);
+
+    // Auto-collapse sidebar on smaller screens if not explicitly toggled
+    final sidebarWidth = (_isSidebarExpanded && !isCompactScreen) ? 220.0 : 68.0;
 
     return Scaffold(
-      backgroundColor: backgroundColor, // Background Modern
-      body: _buildBodyContent(displayName),
-      
-      // NAVIGATION BAR MODERN
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(30),
-            topRight: Radius.circular(30),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: primaryColor.withOpacity(0.1),
-              blurRadius: 20,
-              offset: const Offset(0, -5),
+      backgroundColor: AppColors.background,
+      body: Column(
+        children: [
+          // ====================================================
+          // 1. TOP APP BAR (Desktop Header)
+          // ====================================================
+          Container(
+            height: 60,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              border: const Border(bottom: BorderSide(color: AppColors.border)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.02),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
             ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(30),
-            topRight: Radius.circular(30),
-          ),
-          child: BottomNavigationBar(
-            backgroundColor: Colors.white,
-            selectedItemColor: primaryColor,
-            unselectedItemColor: Colors.grey[400],
-            showUnselectedLabels: true,
-            currentIndex: _selectedIndex,
-            type: BottomNavigationBarType.fixed,
-            elevation: 0,
-            selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-            onTap: (index) => setState(() => _selectedIndex = index),
-            items: const [
-              BottomNavigationBarItem(
-                icon: Icon(Icons.dashboard_rounded),
-                label: 'Dashboard',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(Icons.local_laundry_service_rounded),
-                label: 'Cuci',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(Icons.wb_sunny_rounded),
-                label: 'Pengering',
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  // --- VIEW: DASHBOARD ---
-  Widget _buildDashboardView(String displayName) {
-    return Column(
-      children: [
-        _buildModernHeader(
-          title: "Halo, $displayName",
-          subtitle: "Selamat bekerja & semangat!",
-        ),
-        
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
-            children: [
-              // === SECTION: PESANAN BARU ===
-              _buildSectionHeader('Pesanan Baru', Icons.shopping_bag_rounded),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(child: _buildPrimaryAction(
-                    title: 'Pesan\nLaundry',
-                    icon: Icons.local_laundry_service_rounded,
-                    gradientColors: [const Color(0xFF4E80EE), const Color(0xFF7CA0F3)],
-                    onTap: () => _navigate(context, '/pesan'),
-                  )),
-                  const SizedBox(width: 12),
-                  Expanded(child: _buildPrimaryAction(
-                    title: 'Pesan\nGosok',
-                    icon: Icons.iron_rounded,
-                    gradientColors: [const Color(0xFFF97316), const Color(0xFFFBBF24)],
-                    onTap: () => _navigate(context, '/pesan_gosok'),
-                  )),
-                  const SizedBox(width: 12),
-                  Expanded(child: _buildPrimaryAction(
-                    title: 'Hubungi\nPelanggan',
-                    icon: Icons.chat_rounded,
-                    gradientColors: [const Color(0xFF22C55E), const Color(0xFF4ADE80)],
-                    onTap: () => _navigate(context, '/hubungi_pelanggan'),
-                  )),
-                ],
-              ),
-
-              const SizedBox(height: 28),
-              // === SECTION: RIWAYAT ===
-              _buildSectionHeader('Riwayat', Icons.history_rounded),
-              const SizedBox(height: 14),
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+            child: Row(
+              children: [
+                IconButton(
+                  icon: Icon(_isSidebarExpanded ? Icons.menu_open_rounded : Icons.menu_rounded),
+                  tooltip: _isSidebarExpanded ? 'Ciutkan Sidebar' : 'Perluas Sidebar',
+                  onPressed: () => setState(() => _isSidebarExpanded = !_isSidebarExpanded),
+                ),
+                const SizedBox(width: 8),
+                Row(
                   children: [
-                    Expanded(child: _buildCompactTile(
-                      title: 'Laundry',
-                      icon: Icons.receipt_long_rounded,
-                      color: const Color(0xFF14B8A6),
-                      onTap: () => _navigate(context, '/history'),
-                    )),
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(Icons.local_laundry_service_rounded, color: AppColors.primary, size: 22),
+                    ),
                     const SizedBox(width: 10),
-                    Expanded(child: _buildCompactTile(
-                      title: 'Gosok',
-                      icon: Icons.iron_rounded,
-                      color: const Color(0xFFE11D48),
-                      onTap: () => _navigate(context, '/history_gosok'),
-                    )),
+                    const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          'LAUNDRY POS PRO',
+                          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15, letterSpacing: 0.5, color: AppColors.textPrimary),
+                        ),
+                        Text('Desktop POS & Operations', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
+                      ],
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 10),
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(child: _buildCompactTile(
-                      title: 'Mesin Cuci',
-                      icon: Icons.local_laundry_service_rounded,
-                      color: const Color(0xFF6366F1),
-                      onTap: () => _navigate(context, '/history_mesin_cuci'),
-                    )),
-                    const SizedBox(width: 10),
-                    Expanded(child: _buildCompactTile(
-                      title: 'Pengering',
-                      icon: Icons.wb_sunny_rounded,
-                      color: const Color(0xFFEAB308),
-                      onTap: () => _navigate(context, '/history_pengering'),
-                    )),
-                  ],
-                ),
-              ),
+                const Spacer(),
 
-              const SizedBox(height: 10),
-              _buildCompactTile(
-                title: 'Buku Besar (Global)',
-                icon: Icons.account_balance_wallet_rounded,
-                color: Colors.blueGrey,
-                onTap: () => _navigate(context, '/global_history'),
-              ),
-
-              const SizedBox(height: 28),
-              // === SECTION: KELOLA ===
-              _buildSectionHeader('Kelola', Icons.tune_rounded),
-              const SizedBox(height: 14),
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(child: _buildCompactTile(
-                      title: 'Data Pelanggan',
-                      icon: Icons.people_alt_rounded,
-                      color: const Color(0xFF8B5CF6),
-                      onTap: () => _navigate(context, '/customers'),
-                    )),
-                    const SizedBox(width: 10),
-                    Expanded(child: _buildCompactTile(
-                      title: 'Pengeluaran',
-                      icon: Icons.receipt_long_rounded,
-                      color: Colors.redAccent,
-                      onTap: () => _navigate(context, '/pengeluaran'),
-                    )),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              _buildCompactTile(
-                title: 'Restock Barang (Staff)',
-                icon: Icons.inventory_rounded,
-                color: Colors.orange,
-                onTap: () => _navigate(context, '/restock'),
-              ),
-              
-              if (widget.user?.role == 'admin') ...[
-                const SizedBox(height: 28),
-                _buildSectionHeader('Admin', Icons.admin_panel_settings_rounded),
-                const SizedBox(height: 14),
+                // Live Realtime Clock
                 Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                   decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: [BoxShadow(color: primaryColor.withValues(alpha: 0.06), blurRadius: 15, offset: const Offset(0, 4))],
+                    color: AppColors.surfaceAlt,
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Column(
+                  child: Row(
                     children: [
-                      _buildAdminRow(
-                        label: 'Tambah Item Laundry',
-                        icon: Icons.add_circle_rounded,
-                        color: primaryColor,
-                        onTap: () => _navigate(context, '/tambah_item'),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 20),
-                        child: Divider(color: Colors.grey[200], height: 1),
-                      ),
-                      _buildAdminRow(
-                        label: 'Tambah Item Gosok',
-                        icon: Icons.add_circle_rounded,
-                        color: const Color(0xFFF97316),
-                        onTap: () => _navigate(context, '/tambah_item_gosok'),
+                      Icon(Icons.access_time_rounded, size: 16, color: Colors.blueGrey.shade700),
+                      const SizedBox(width: 6),
+                      Text(
+                        '$_currentTime  •  $_currentDate',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.blueGrey.shade800),
                       ),
                     ],
                   ),
                 ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
+                const SizedBox(width: 16),
 
-  // --- WIDGET PENDUKUNG (MODERN THEME) ---
-
-  Widget _buildSectionHeader(String title, IconData icon) {
-    return Row(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            color: primaryColor.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Icon(icon, size: 16, color: primaryColor),
-        ),
-        const SizedBox(width: 10),
-        Text(
-          title,
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.black87, letterSpacing: 0.3),
-        ),
-        const SizedBox(width: 12),
-        Expanded(child: Container(height: 1.5, decoration: BoxDecoration(
-          gradient: LinearGradient(colors: [primaryColor.withValues(alpha: 0.3), Colors.transparent]),
-          borderRadius: BorderRadius.circular(1),
-        ))),
-      ],
-    );
-  }
-
-  Widget _buildPrimaryAction({
-    required String title,
-    required IconData icon,
-    required List<Color> gradientColors,
-    required VoidCallback onTap,
-  }) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        boxShadow: [
-          BoxShadow(color: gradientColors[0].withValues(alpha: 0.15), blurRadius: 15, offset: const Offset(0, 6)),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(22),
-          onTap: onTap,
-          splashColor: gradientColors[0].withValues(alpha: 0.1),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+                // Active User Badge
                 Container(
-                  width: 56, height: 56,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft, end: Alignment.bottomRight,
-                      colors: gradientColors,
-                    ),
-                    boxShadow: [BoxShadow(color: gradientColors[0].withValues(alpha: 0.3), blurRadius: 10, offset: const Offset(0, 4))],
+                    color: AppColors.primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
                   ),
-                  child: Icon(icon, size: 26, color: Colors.white),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 12,
+                        backgroundColor: AppColors.primary,
+                        child: Text(
+                          displayName.isNotEmpty ? displayName[0].toUpperCase() : 'K',
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(displayName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: AppColors.textPrimary)),
+                          Text(role, style: const TextStyle(color: AppColors.textSecondary, fontSize: 10)),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black87, height: 1.3),
+                const SizedBox(width: 8),
+
+                // Settings button
+                IconButton(
+                  icon: const Icon(Icons.settings_outlined, color: Colors.blueGrey),
+                  tooltip: 'Pengaturan',
+                  onPressed: () => _navigate(context, '/settings'),
+                ),
+
+                // Logout button
+                IconButton(
+                  icon: const Icon(Icons.logout_rounded, color: AppColors.danger),
+                  tooltip: 'Keluar Kasir',
+                  onPressed: () => _logout(context),
                 ),
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
 
-  Widget _buildCompactTile({
-    required String title,
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [BoxShadow(color: Colors.grey.withValues(alpha: 0.06), blurRadius: 10, offset: const Offset(0, 3))],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          splashColor: color.withValues(alpha: 0.08),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          // ====================================================
+          // 2. MAIN WORKSPACE: Sidebar + Content
+          // ====================================================
+          Expanded(
             child: Row(
               children: [
-                Container(
-                  width: 36, height: 36,
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(10),
+                // Left Collapsible Navigation Rail
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  width: sidebarWidth,
+                  decoration: const BoxDecoration(
+                    color: AppColors.surface,
+                    border: Border(right: BorderSide(color: AppColors.border)),
                   ),
-                  child: Icon(icon, size: 18, color: color),
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 12),
+                      _buildNavItem(0, Icons.point_of_sale_rounded, 'Kasir POS (F1-F5)', sidebarWidth > 100),
+                      _buildNavItem(1, Icons.local_laundry_service_rounded, 'Mesin Cuci', sidebarWidth > 100),
+                      _buildNavItem(2, Icons.wb_sunny_rounded, 'Mesin Pengering', sidebarWidth > 100),
+                      _buildNavItem(3, Icons.dashboard_rounded, 'Overview Hub', sidebarWidth > 100),
+                      const Divider(height: 24, indent: 12, endIndent: 12, color: AppColors.border),
+
+                      // Shortcut Action Tiles
+                      _buildNavRouteItem(Icons.chat_rounded, 'Hubungi Pelanggan', '/hubungi_pelanggan', sidebarWidth > 100),
+                      _buildNavRouteItem(Icons.account_balance_wallet_rounded, 'Buku Besar & Riwayat', '/global_history', sidebarWidth > 100),
+                      _buildNavRouteItem(Icons.people_alt_rounded, 'Data Pelanggan', '/customers', sidebarWidth > 100),
+                      _buildNavRouteItem(Icons.inventory_2_rounded, 'Restock Barang', '/restock', sidebarWidth > 100),
+                      _buildNavRouteItem(Icons.receipt_long_rounded, 'Pengeluaran', '/pengeluaran', sidebarWidth > 100),
+
+                      const Spacer(),
+
+                      // Quick info at sidebar bottom
+                      if (sidebarWidth > 100)
+                        Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceAlt,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: AppColors.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('Status Mesin', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppColors.textPrimary)),
+                                const SizedBox(height: 4),
+                                ValueListenableBuilder<int>(
+                                  valueListenable: _statusService.updates,
+                                  builder: (context, _, __) {
+                                    return Row(
+                                      children: [
+                                        Container(width: 8, height: 8, decoration: const BoxDecoration(color: AppColors.success, shape: BoxShape.circle)),
+                                        const SizedBox(width: 6),
+                                        const Text('IoT Server: Ready', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-                const SizedBox(width: 10),
+
+                // Main Content View
                 Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14, color: Colors.black87)),
-                  ),
+                  child: _buildMainBody(),
                 ),
-                const SizedBox(width: 4),
-                Icon(Icons.chevron_right_rounded, color: Colors.grey[350], size: 20),
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
 
-  Widget _buildModernHeader({required String title, required String subtitle}) {
-    return Stack(
-      children: [
-        Container(
-          padding: const EdgeInsets.only(top: 60, left: 24, right: 24, bottom: 40),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [primaryColor, secondaryColor],
+          // ====================================================
+          // 3. BOTTOM STATUS BAR (Hardware & System Status)
+          // ====================================================
+          Container(
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: const BoxDecoration(
+              color: AppColors.darkSurfaceAlt,
+              border: Border(top: BorderSide(color: Color(0xFF334155))),
             ),
-            borderRadius: const BorderRadius.only(
-              bottomLeft: Radius.circular(32),
-              bottomRight: Radius.circular(32),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: primaryColor.withValues(alpha: 0.3),
-                blurRadius: 20,
-                offset: const Offset(0, 10),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      subtitle,
-                      style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 14),
-                    ),
-                  ],
+            child: const Row(
+              children: [
+                Icon(Icons.circle, color: Colors.greenAccent, size: 8),
+                SizedBox(width: 6),
+                Text('Database: Local SQLite (Ready)', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                SizedBox(width: 16),
+                Icon(Icons.print_rounded, color: Colors.lightBlueAccent, size: 12),
+                SizedBox(width: 6),
+                Text('Printer: ESC/POS Thermal Ready', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                Spacer(),
+                Text(
+                  'Shortcut: [F1] Cari Item  |  [F2] Pelanggan  |  [F5] Bayar Lunas  |  [Esc] Batal',
+                  style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.w500),
                 ),
-              ),
-              Row(
-                children: [
-                  _headerIconBtn(Icons.settings, () => _navigate(context, '/settings')),
-                  const SizedBox(width: 8),
-                  _headerIconBtn(Icons.logout, () => _logout(context)),
-                ],
-              )
-            ],
-          ),
-        ),
-        Positioned(top: -20, right: -20, child: _bubbleDecoration(100)),
-        Positioned(top: 80, left: 20, child: _bubbleDecoration(40)),
-      ],
-    );
-  }
-
-  Widget _bubbleDecoration(double size) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: Colors.white.withValues(alpha: 0.1),
-      ),
-    );
-  }
-
-  Widget _headerIconBtn(IconData icon, VoidCallback onTap) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.2),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: IconButton(
-        icon: Icon(icon, color: Colors.white, size: 20),
-        onPressed: onTap,
-        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-        padding: EdgeInsets.zero,
-      ),
-    );
-  }
-
-  Widget _buildAdminRow({required String label, required IconData icon, required Color color, required VoidCallback onTap}) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 20),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(10)),
-              child: Icon(icon, color: color, size: 20),
+              ],
             ),
-            const SizedBox(width: 16),
-            Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
-            const Spacer(),
-            Icon(Icons.chevron_right_rounded, color: Colors.grey[400]),
-          ],
-        ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNavItem(int index, IconData icon, String label, bool isExpanded) {
+    final isSelected = _selectedIndex == index;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        selected: isSelected,
+        selectedTileColor: AppColors.primary.withValues(alpha: 0.1),
+        leading: Icon(icon, color: isSelected ? AppColors.primary : AppColors.textSecondary, size: 22),
+        title: isExpanded
+            ? Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                ),
+              )
+            : null,
+        onTap: () => setState(() => _selectedIndex = index),
+      ),
+    );
+  }
+
+  Widget _buildNavRouteItem(IconData icon, String label, String route, bool isExpanded) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        leading: Icon(icon, color: AppColors.textSecondary, size: 20),
+        title: isExpanded
+            ? Text(
+                label,
+                style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
+              )
+            : null,
+        onTap: () => _navigate(context, route),
       ),
     );
   }

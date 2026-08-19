@@ -1,7 +1,11 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/widgets.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'dashboard.dart';
+import 'utils/app_colors.dart';
+import 'screens/orders/desktop_pos_screen.dart';
 import 'screens/orders/pesan.dart';
 import 'screens/orders/tambah_item.dart';
 import 'screens/orders/tambah_item_gosok.dart';
@@ -36,6 +40,19 @@ import 'utils/error_boundary.dart';
 void main() async {
   WidgetsBinding widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
   FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
+
+  // Initialize SQLite FFI for desktop platforms (Windows, Linux, macOS)
+  if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
+
+  // Initialize Indonesian date formatting locale
+  try {
+    await initializeDateFormatting('id_ID', null);
+  } catch (e) {
+    debugPrint('Locale id_ID initialization warning: $e');
+  }
 
   // Error boundary protection
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -105,7 +122,33 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Laundry App',
+      title: 'Laundry POS Pro',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: AppColors.primary,
+          primary: AppColors.primary,
+          secondary: AppColors.secondary,
+          surface: AppColors.surface,
+        ),
+        scaffoldBackgroundColor: AppColors.background,
+        visualDensity: VisualDensity.adaptivePlatformDensity,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: AppColors.surface,
+          foregroundColor: AppColors.textPrimary,
+          elevation: 0,
+          centerTitle: false,
+        ),
+        cardTheme: CardThemeData(
+          elevation: 1,
+          color: AppColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: AppColors.border),
+          ),
+        ),
+      ),
       scaffoldMessengerKey: Globals.scaffoldMessengerKey,
       initialRoute: isLoggedIn ? '/check_role' : '/',
       routes: {
@@ -113,6 +156,7 @@ class MyApp extends StatelessWidget {
         '/check_role': (context) => CheckRolePage(),
         '/dashboard': (context) => DashboardPage(),
         '/admin_dashboard': (context) => AdminDashboard(),
+        '/pos': (context) => const DesktopPosScreen(),
         '/pesan': (context) => PesanPage(),
         '/pesan_gosok': (context) => PesanGosokPage(),
         '/tambah_item': (context) => FutureBuilder(

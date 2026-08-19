@@ -1,5 +1,8 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'transaction_model.dart';
 import 'order_model.dart';
 import 'machine_model.dart';
@@ -12,7 +15,15 @@ class DatabaseHelper {
 
   DatabaseHelper._init();
 
+  void _ensureFfiInitialized() {
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    }
+  }
+
   Future<void> deleteDatabase() async {
+    _ensureFfiInitialized();
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, 'laundry.db');
     await databaseFactory.deleteDatabase(path);
@@ -25,6 +36,7 @@ class DatabaseHelper {
   }
 
   Future<Database> _initDB(String filePath) async {
+    _ensureFfiInitialized();
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, filePath);
 
@@ -45,6 +57,7 @@ class DatabaseHelper {
         await _ensureExpensesTable(db);
         await _ensureDurationDaysColumn(db);
         await _ensureStaffRestockableColumn(db);
+        await _ensureDesktopPosColumns(db);
         await _migrateExistingItems(db);
         await _ensureIndexes(db);
       },
@@ -99,11 +112,15 @@ class DatabaseHelper {
     try {
       await db.execute('CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(order_date);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions(type);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_mtype ON transactions(machine_type);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_usage_order ON machine_usage_history(order_id);');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_usage_started ON machine_usage_history(started_at);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);');
     } catch (e) {
       print('Error ensuring indexes: $e');
     }
@@ -438,6 +455,9 @@ class DatabaseHelper {
         'user_id': order.userId,
         'is_paid': order.isPaid ? 1 : 0,
         'paid_amount': order.paidAmount,
+        'cash_tendered': order.cashTendered,
+        'change_amount': order.changeAmount,
+        'order_notes': order.orderNotes,
         'payment_method': order.paymentMethod,
         'qris_url': order.qrisUrl,
         'qris_id': order.qrisId,
@@ -451,6 +471,11 @@ class DatabaseHelper {
           'item_id': item.itemId,
           'item_name': item.itemName,
           'quantity': item.quantity,
+          'quantity_decimal': item.quantityDecimal,
+          'weight': item.weight,
+          'unit': item.unit,
+          'unit_price': item.unitPrice,
+          'subtotal': item.price,
           'price': item.price,
           'note': item.note,
         });
@@ -558,6 +583,9 @@ class DatabaseHelper {
           'user_id': order.userId,
           'is_paid': order.isPaid ? 1 : 0,
           'paid_amount': order.paidAmount,
+          'cash_tendered': order.cashTendered,
+          'change_amount': order.changeAmount,
+          'order_notes': order.orderNotes,
           'payment_method': order.paymentMethod,
           'qris_url': order.qrisUrl,
           'qris_id': order.qrisId,
@@ -583,6 +611,11 @@ class DatabaseHelper {
           'item_id': item.itemId,
           'item_name': item.itemName,
           'quantity': item.quantity,
+          'quantity_decimal': item.quantityDecimal,
+          'weight': item.weight,
+          'unit': item.unit,
+          'unit_price': item.unitPrice,
+          'subtotal': item.price,
           'price': item.price,
           'note': item.note,
         });
@@ -832,6 +865,60 @@ class DatabaseHelper {
       }
     } catch (e) {
       print('Error ensuring is_staff_restockable column: $e');
+    }
+  }
+
+  Future<void> _ensureDesktopPosColumns(Database db) async {
+    try {
+      // 1. Ensure transactions columns
+      final List<Map<String, dynamic>> tCols =
+          await db.rawQuery('PRAGMA table_info(transactions)');
+      final tNames = tCols.map((c) => c['name'] as String).toSet();
+      if (!tNames.contains('unit')) {
+        await db.execute("ALTER TABLE transactions ADD COLUMN unit TEXT NOT NULL DEFAULT 'pcs'");
+      }
+      if (!tNames.contains('category')) {
+        await db.execute("ALTER TABLE transactions ADD COLUMN category TEXT");
+      }
+      if (!tNames.contains('barcode')) {
+        await db.execute("ALTER TABLE transactions ADD COLUMN barcode TEXT");
+      }
+
+      // 2. Ensure order_items columns
+      final List<Map<String, dynamic>> oiCols =
+          await db.rawQuery('PRAGMA table_info(order_items)');
+      final oiNames = oiCols.map((c) => c['name'] as String).toSet();
+      if (!oiNames.contains('unit')) {
+        await db.execute("ALTER TABLE order_items ADD COLUMN unit TEXT NOT NULL DEFAULT 'pcs'");
+      }
+      if (!oiNames.contains('unit_price')) {
+        await db.execute("ALTER TABLE order_items ADD COLUMN unit_price INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!oiNames.contains('quantity_decimal')) {
+        await db.execute("ALTER TABLE order_items ADD COLUMN quantity_decimal REAL NOT NULL DEFAULT 1.0");
+      }
+      if (!oiNames.contains('weight')) {
+        await db.execute("ALTER TABLE order_items ADD COLUMN weight REAL NOT NULL DEFAULT 0.0");
+      }
+      if (!oiNames.contains('subtotal')) {
+        await db.execute("ALTER TABLE order_items ADD COLUMN subtotal INTEGER NOT NULL DEFAULT 0");
+      }
+
+      // 3. Ensure orders columns
+      final List<Map<String, dynamic>> oCols =
+          await db.rawQuery('PRAGMA table_info(orders)');
+      final oNames = oCols.map((c) => c['name'] as String).toSet();
+      if (!oNames.contains('cash_tendered')) {
+        await db.execute("ALTER TABLE orders ADD COLUMN cash_tendered INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!oNames.contains('change_amount')) {
+        await db.execute("ALTER TABLE orders ADD COLUMN change_amount INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!oNames.contains('order_notes')) {
+        await db.execute("ALTER TABLE orders ADD COLUMN order_notes TEXT");
+      }
+    } catch (e) {
+      print('Error ensuring Desktop POS columns: $e');
     }
   }
 

@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../database/models/user_model.dart';
 import '../../transactions/user_repository.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../utils/app_colors.dart';
 
 class AdminDashboard extends StatefulWidget {
-  const AdminDashboard({Key? key}) : super(key: key);
+  const AdminDashboard({super.key});
 
   @override
-  _AdminDashboardState createState() => _AdminDashboardState();
+  State<AdminDashboard> createState() => _AdminDashboardState();
 }
 
 class _AdminDashboardState extends State<AdminDashboard> {
@@ -38,7 +39,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Tambah User Baru', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Tambah User Baru', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -48,7 +49,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 decoration: InputDecoration(
                   labelText: 'Username',
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  prefixIcon: const Icon(Icons.person_outline),
+                  prefixIcon: const Icon(Icons.person_outline, color: AppColors.primary),
                 ),
               ),
               const SizedBox(height: 16),
@@ -57,7 +58,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
                 decoration: InputDecoration(
                   labelText: 'Password',
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  prefixIcon: const Icon(Icons.lock_outline),
+                  prefixIcon: const Icon(Icons.lock_outline, color: AppColors.primary),
                 ),
                 obscureText: true,
               ),
@@ -67,11 +68,11 @@ class _AdminDashboardState extends State<AdminDashboard> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Batal', style: TextStyle(color: Colors.grey)),
+            child: const Text('Batal', style: TextStyle(color: AppColors.textSecondary)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF3F51B5),
+              backgroundColor: AppColors.primary,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             onPressed: () async {
@@ -97,21 +98,25 @@ class _AdminDashboardState extends State<AdminDashboard> {
                   passwordController.text,
                 );
 
-                if (success) {
-                  Navigator.pop(context);
-                  _loadUsers();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('User berhasil ditambahkan')),
-                  );
-                } else {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Gagal menambahkan user')),
-                  );
+                if (context.mounted) {
+                  if (success) {
+                    Navigator.pop(context);
+                    _loadUsers();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('User berhasil ditambahkan')),
+                    );
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Gagal menambahkan user')),
+                    );
+                  }
                 }
               } catch (e) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Error: ${e.toString()}')),
-                );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Error: ${e.toString()}')),
+                  );
+                }
               }
             },
             child: const Text('Simpan', style: TextStyle(color: Colors.white)),
@@ -128,48 +133,58 @@ class _AdminDashboardState extends State<AdminDashboard> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Ganti Password: ${user.username}'),
+        title: Text('Ganti Password - ${user.username}', style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.textPrimary)),
         content: TextField(
           controller: passwordController,
           decoration: InputDecoration(
             labelText: 'Password Baru',
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            prefixIcon: const Icon(Icons.vpn_key_outlined),
+            prefixIcon: const Icon(Icons.lock_outline, color: AppColors.primary),
           ),
           obscureText: true,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Batal', style: TextStyle(color: Colors.grey)),
+            child: const Text('Batal', style: TextStyle(color: AppColors.textSecondary)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF3F51B5),
+              backgroundColor: AppColors.primary,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             onPressed: () async {
               if (passwordController.text.isEmpty) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Mohon isi password baru')),
+                  const SnackBar(content: Text('Password tidak boleh kosong')),
                 );
                 return;
               }
 
-              final success = await _userRepository.changePassword(
-                user.id!,
-                passwordController.text,
-              );
+              try {
+                final success = await _userRepository.changePassword(
+                  user.id!,
+                  passwordController.text,
+                );
 
-              if (success) {
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Password berhasil diubah')),
-                );
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Gagal mengubah password')),
-                );
+                if (context.mounted) {
+                  if (success) {
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Password berhasil diubah')),
+                    );
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Gagal mengubah password')),
+                    );
+                  }
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Error: ${e.toString()}')),
+                  );
+                }
               }
             },
             child: const Text('Simpan', style: TextStyle(color: Colors.white)),
@@ -179,41 +194,62 @@ class _AdminDashboardState extends State<AdminDashboard> {
     );
   }
 
-  // _toggleUserStatus removed because it's not referenced anywhere in the UI.
-
   Future<void> _logout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('user_id');
-    Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Konfirmasi Logout'),
+        content: const Text('Apakah Anda yakin ingin keluar dari Admin Portal?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Keluar', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('user_id');
+      if (mounted) {
+        Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.grey[50],
+      backgroundColor: AppColors.background,
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
                 _buildHeader(),
                 Expanded(
-                  child: SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const SizedBox(height: 20),
-                          _buildSectionTitle("Aksi Cepat"),
-                          const SizedBox(height: 15),
-                          _buildQuickActionsGrid(),
-                          const SizedBox(height: 30),
-                          _buildSectionTitle("Manajemen User"),
-                          const SizedBox(height: 15),
-                          _buildUserList(),
-                          const SizedBox(height: 100), // Bottom spacer
-                        ],
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1100),
+                      child: SingleChildScrollView(
+                        physics: const BouncingScrollPhysics(),
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildSectionTitle("Aksi Cepat Manajemen"),
+                            const SizedBox(height: 14),
+                            _buildQuickActionsGrid(),
+                            const SizedBox(height: 28),
+                            _buildSectionTitle("Manajemen User & Staf Kasir"),
+                            const SizedBox(height: 14),
+                            _buildUserList(),
+                            const SizedBox(height: 80),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -222,89 +258,80 @@ class _AdminDashboardState extends State<AdminDashboard> {
             ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _showAddUserDialog,
-        backgroundColor: const Color(0xFF3F51B5),
-        icon: const Icon(Icons.add, color: Colors.white),
-        label: const Text("User Baru", style: TextStyle(color: Colors.white)),
+        backgroundColor: AppColors.primary,
+        icon: const Icon(Icons.person_add_rounded, color: Colors.white),
+        label: const Text("User Baru", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
       ),
     );
   }
 
-  // --- WIDGET BUILDERS ---
-
   Widget _buildHeader() {
     return Container(
-      padding: const EdgeInsets.only(top: 60, left: 24, right: 24, bottom: 30),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
+      padding: const EdgeInsets.only(top: 50, left: 24, right: 24, bottom: 24),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF3F51B5), Color(0xFF5C6BC0)],
-        ),
-        borderRadius: BorderRadius.only(
-          bottomLeft: Radius.circular(30),
-          bottomRight: Radius.circular(30),
+          colors: [AppColors.primary, AppColors.secondary],
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black26,
-            blurRadius: 10,
-            offset: Offset(0, 5),
+            color: AppColors.primary.withValues(alpha: 0.25),
+            blurRadius: 15,
+            offset: const Offset(0, 5),
           ),
         ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
+                onPressed: () => Navigator.pop(context),
+              ),
+              const SizedBox(width: 8),
               const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    "Admin Portal",
+                    "Admin Portal & Kontrol",
                     style: TextStyle(
                       color: Colors.white,
-                      fontSize: 24,
+                      fontSize: 22,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  SizedBox(height: 4),
+                  SizedBox(height: 2),
                   Text(
-                    "Kelola sistem laundry",
-                    style: TextStyle(color: Colors.white70, fontSize: 14),
+                    "Kelola master data, akun staf kasir & konfigurasi",
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
                   ),
                 ],
               ),
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(12),
+            ],
+          ),
+          Row(
+            children: [
+              IconButton(
+                icon: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)),
+                  child: const Icon(Icons.settings, color: Colors.white, size: 20),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(8)),
-                        child: const Icon(Icons.settings, color: Colors.white, size: 18),
-                      ),
-                      onPressed: () => Navigator.pushNamed(context, '/settings'),
-                      tooltip: 'Pengaturan',
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton(
-                      icon: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(8)),
-                        child: const Icon(Icons.logout, color: Colors.white, size: 18),
-                      ),
-                      onPressed: _logout,
-                      tooltip: 'Keluar',
-                    ),
-                  ],
+                onPressed: () => Navigator.pushNamed(context, '/settings'),
+                tooltip: 'Pengaturan',
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                icon: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)),
+                  child: const Icon(Icons.logout, color: Colors.white, size: 20),
                 ),
+                onPressed: _logout,
+                tooltip: 'Keluar',
               ),
             ],
           ),
@@ -319,35 +346,48 @@ class _AdminDashboardState extends State<AdminDashboard> {
       style: const TextStyle(
         fontSize: 18,
         fontWeight: FontWeight.bold,
-        color: Colors.black87,
+        color: AppColors.textPrimary,
       ),
     );
   }
 
   Widget _buildQuickActionsGrid() {
-    return GridView.count(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      crossAxisCount: 2,
-      mainAxisSpacing: 15,
-      crossAxisSpacing: 15,
-      childAspectRatio: 1.5,
-      children: [
-        _buildActionCard(
-          title: 'Item Laundry',
-          subtitle: 'Tambah Jenis',
-          icon: Icons.local_laundry_service,
-          color: Colors.blueAccent,
-          onTap: () => Navigator.pushNamed(context, '/tambah_item'),
-        ),
-        _buildActionCard(
-          title: 'Item Gosok',
-          subtitle: 'Tambah Jenis',
-          icon: Icons.iron, // Pastikan ikon ini ada atau ganti Icons.branding_watermark
-          color: Colors.orangeAccent,
-          onTap: () => Navigator.pushNamed(context, '/tambah_item_gosok'),
-        ),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = constraints.maxWidth > 800 ? 3 : 2;
+
+        return GridView.count(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisCount: cols,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 14,
+          childAspectRatio: 2.2,
+          children: [
+            _buildActionCard(
+              title: 'Item Laundry',
+              subtitle: 'Master Data Layanan Cuci',
+              icon: Icons.local_laundry_service,
+              color: AppColors.primary,
+              onTap: () => Navigator.pushNamed(context, '/tambah_item'),
+            ),
+            _buildActionCard(
+              title: 'Item Gosok',
+              subtitle: 'Master Data Tarif Setrika',
+              icon: Icons.iron,
+              color: AppColors.warning,
+              onTap: () => Navigator.pushNamed(context, '/tambah_item_gosok'),
+            ),
+            _buildActionCard(
+              title: 'Restock Barang',
+              subtitle: 'Izin Restock Staf Kasir',
+              icon: Icons.inventory_2_rounded,
+              color: const Color(0xFF14B8A6),
+              onTap: () => Navigator.pushNamed(context, '/restock'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -359,39 +399,47 @@ class _AdminDashboardState extends State<AdminDashboard> {
     required VoidCallback onTap,
   }) {
     return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(20),
-      elevation: 4,
-      shadowColor: Colors.black12,
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(16),
+      elevation: 1,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.border),
+          ),
           padding: const EdgeInsets.all(16.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
+          child: Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(8),
+                width: 48,
+                height: 48,
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(10),
+                  color: color.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, color: color, size: 28),
+                child: Icon(icon, color: color, size: 26),
               ),
-              const Spacer(),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                  color: Colors.black87,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.textPrimary),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ),
-              ),
-              Text(
-                subtitle,
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
               ),
             ],
           ),
@@ -405,11 +453,12 @@ class _AdminDashboardState extends State<AdminDashboard> {
       return Container(
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: AppColors.surface,
           borderRadius: BorderRadius.circular(15),
+          border: Border.all(color: AppColors.border),
         ),
         child: const Center(
-          child: Text("Belum ada user yang terdaftar."),
+          child: Text("Belum ada user yang terdaftar.", style: TextStyle(color: AppColors.textSecondary)),
         ),
       );
     }
@@ -424,37 +473,38 @@ class _AdminDashboardState extends State<AdminDashboard> {
         return Container(
           margin: const EdgeInsets.only(bottom: 12),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: AppColors.surface,
             borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.border),
             boxShadow: [
               BoxShadow(
-                color: Colors.grey.withOpacity(0.08),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
+                color: Colors.black.withValues(alpha: 0.02),
+                blurRadius: 8,
+                offset: const Offset(0, 3),
               ),
             ],
           ),
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
             leading: CircleAvatar(
-              backgroundColor: user.isActive ? const Color(0xFFE8EAF6) : Colors.red.withOpacity(0.1),
+              backgroundColor: user.isActive ? AppColors.primary.withValues(alpha: 0.1) : AppColors.danger.withValues(alpha: 0.1),
               child: Icon(
                 Icons.person,
-                color: user.isActive ? const Color(0xFF3F51B5) : Colors.red,
+                color: user.isActive ? AppColors.primary : AppColors.danger,
               ),
             ),
             title: Text(
               user.username,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.textPrimary),
             ),
             subtitle: Row(
               children: [
-                Text(user.role),
+                Text(user.role == 'admin' ? 'Administrator' : 'Staff Kasir', style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
                 const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
-                    color: user.isActive ? Colors.green.withOpacity(0.1) : Colors.red.withOpacity(0.1),
+                    color: user.isActive ? AppColors.success.withValues(alpha: 0.1) : AppColors.danger.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
@@ -462,21 +512,16 @@ class _AdminDashboardState extends State<AdminDashboard> {
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.bold,
-                      color: user.isActive ? Colors.green : Colors.red,
+                      color: user.isActive ? AppColors.successDark : AppColors.dangerDark,
                     ),
                   ),
                 ),
               ],
             ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.vpn_key_outlined, color: Colors.grey),
-                  tooltip: "Ganti Password",
-                  onPressed: () => _showChangePasswordDialog(user),
-                ),
-              ],
+            trailing: IconButton(
+              icon: const Icon(Icons.vpn_key_outlined, color: Colors.blueGrey),
+              tooltip: "Ganti Password",
+              onPressed: () => _showChangePasswordDialog(user),
             ),
           ),
         );
