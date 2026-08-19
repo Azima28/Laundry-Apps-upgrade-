@@ -26,11 +26,13 @@ import 'screens/admin/hubungi_pelanggan_screen.dart';
 import 'screens/admin/pengeluaran_screen.dart';
 import 'screens/history/global_history_screen.dart';
 import 'screens/auth/check_role.dart';
+import 'screens/auth/setup_wizard_screen.dart';
 import 'screens/machines/mesin_cuci_screen.dart';
 import 'services/machine_status_service.dart';
 import 'services/notification_service.dart';
 import 'screens/machines/mesin_pengering_screen.dart';
 import 'database/models/database_helper.dart';
+import 'database/models/user_model.dart';
 import 'transactions/user_repository.dart';
 import 'utils/globals.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
@@ -77,10 +79,21 @@ void main() async {
   ]);
 
   final prefs = initResults[1] as SharedPreferences;
+  final bool isSetupCompleted = prefs.getBool('is_setup_completed') ?? false;
   final userId = prefs.getInt('user_id');
+  final bool adminExists = await UserRepository().checkAdminExists();
+
+  String initialRoute;
+  if (!isSetupCompleted || !adminExists) {
+    initialRoute = '/setup_wizard';
+  } else if (userId != null) {
+    initialRoute = '/check_role';
+  } else {
+    initialRoute = '/';
+  }
 
   // 2. Tampilkan UI secepat mungkin
-  runApp(MyApp(isLoggedIn: userId != null));
+  runApp(MyApp(initialRoute: initialRoute));
 
   // 3. Jalankan tugas NON-KRITIS di background SETELAH UI muncul
   // User tidak akan merasa loading karena ini jalan di belakang layar
@@ -106,8 +119,8 @@ void main() async {
 }
 
 class MyApp extends StatelessWidget {
-  final bool isLoggedIn;
-  const MyApp({super.key, this.isLoggedIn = false});
+  final String initialRoute;
+  const MyApp({super.key, required this.initialRoute});
 
   Future<bool> _checkAdminAccess() async {
     final prefs = await SharedPreferences.getInstance();
@@ -150,12 +163,16 @@ class MyApp extends StatelessWidget {
         ),
       ),
       scaffoldMessengerKey: Globals.scaffoldMessengerKey,
-      initialRoute: isLoggedIn ? '/check_role' : '/',
+      initialRoute: initialRoute,
       routes: {
         '/': (context) => LoginScreen(),
+        '/setup_wizard': (context) => const SetupWizardScreen(),
         '/check_role': (context) => CheckRolePage(),
-        '/dashboard': (context) => DashboardPage(),
-        '/admin_dashboard': (context) => AdminDashboard(),
+        '/dashboard': (context) {
+          final user = ModalRoute.of(context)?.settings.arguments as UserModel?;
+          return DashboardPage(user: user);
+        },
+        '/admin_dashboard': (context) => const AdminDashboard(),
         '/pos': (context) => const DesktopPosScreen(),
         '/pesan': (context) => PesanPage(),
         '/pesan_gosok': (context) => PesanGosokPage(),

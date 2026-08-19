@@ -404,18 +404,24 @@ class _CuciContentState extends State<CuciContent> {
   }
 
   Widget _buildMachineGrid(Map<String, dynamic> item, {required bool isDesktop}) {
-    final List<MachineModel> displayMachines = _machines.isNotEmpty
-        ? _machines
-        : List.generate(
-            widget.items,
-            (index) => MachineModel(
-              id: index + 1,
-              name: 'Cuci 0${index + 1}',
-              url: '',
-              key: '',
-              createdAt: DateTime.now(),
-            ),
-          );
+    if (_machines.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            children: [
+              Icon(Icons.precision_manufacturing_outlined, size: 48, color: Colors.grey.shade400),
+              const SizedBox(height: 8),
+              const Text('Belum ada mesin cuci yang terdaftar', style: TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              const Text('Silakan tambahkan mesin cuci fisik di menu Pengaturan Admin.', style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final List<MachineModel> displayMachines = _machines;
 
     return GridView.builder(
       shrinkWrap: true,
